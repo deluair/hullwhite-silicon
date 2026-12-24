@@ -1,0 +1,34 @@
+{
+  "schema": "hullwhite-silicon-manifest-v1",
+  "fetched_utc": "2026-12-24T15:28:00Z",
+  "upstream": {
+    "gsw_url": "https://www.federalreserve.gov/data/yield-curve-tables/feds200628.csv",
+    "gsw_sha256": "0f99ff4155d398351baed2413037ef511bd54991757fe27657d446f39d7d3614",
+    "gsw_bytes": 16694173,
+    "fred_series_sha256": {
+      "SOFR": "4087b24d3143734ac313be114f27c0b06078b3d7951554c9a0d821380b4f5f29",
+      "DGS1": "213de8993bbd849f374ba2d1f0a99593949bd4f8429d8fe6a240f7216706e560",
+      "DGS2": "879a8dff4f6c64bef02873f2edfc9bd633f2d7c01491f3c7bf9963e19985ed89",
+      "DGS3": "c526cb0ab76f327185de3fd4f7926da9f91c302967148caafb66ace1e2396c9f",
+      "DGS5": "aed90da80eb4bf8f9e57d287740dc153a072f7331e8c2bd62146c06b969e3320",
+      "DGS7": "1dc932c052499e4ffbc48a65a26d044ed438e59e5089fa3dd9aadde7c823aab1",
+      "DGS10": "7db4b4276d6b0cd2af10806adb56593dd309d08b08ec92714f47f45a5182f3c4",
+      "DGS20": "a5d1e201005db1c9e716cc1cf7803711b17ce63762f9ec219f62b12649da5049",
+      "DGS30": "a6cbce0f576faf1361b430dcd8310e3df9501e13152ce5f760fff05d6c846e8c"
+    }
+  },
+  "files": {
+    "fred_h15_sofr_regimes.csv": {
+      "sha256": "7179009e06b490736faa4d82c8136d7ea48303f6738cf3cb23384141667b59e5",
+      "bytes": 3406
+    },
+    "gsw_regimes_raw.csv": {
+      "sha256": "9e097f1073f6936a40db71b0fc5fe302d3f32704e03a5f98696dfe9342a07a86",
+      "bytes": 63808
+    },
+    "regimes.json": {
+      "sha256": "96a7431e13f87f718b15740ec54b017444533c8c32bf2994c677aab1ac49bfe4",
+      "bytes": 4854
+    }
+  }
+}

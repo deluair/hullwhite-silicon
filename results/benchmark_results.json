@@ -1,0 +1,114 @@
+{
+  "schema": "hullwhite-silicon-benchmark-v1",
+  "generated_utc": "2026-12-24T15:52:24Z",
+  "hardware": {
+    "cpu": "Apple M5 Max",
+    "arch": "arm64",
+    "os": "Darwin 27.3.0",
+    "timer": "CNTVCT_EL0 / CNTFRQ_EL0"
+  },
+  "binaries": {
+    "hullwhite_arm64": {
+      "bytes": 16704,
+      "sha256": "d3dd922c521e5b305b926c11c1ea30eb2e10eb6a800cfd8583759b3c237b3f4a",
+      "instructions": 2611,
+      "neon_instructions": 527
+    },
+    "hullwhite_c": {
+      "bytes": 34280,
+      "sha256": "31d76805aa553fc183ac3d6064c7a080c352f846e0e9710aa9d03efcc79e2359",
+      "flags": "-O3 -mcpu=native -fno-tree-vectorize -fno-slp-vectorize"
+    },
+    "hullwhite_c_simd": {
+      "bytes": 34288,
+      "sha256": "9e3c4ebac3ef2f15bf2b370739878c74a2d7fbc35d85df3c3965fd9e64ee55cd",
+      "flags": "-O3 -mcpu=native (<arm_neon.h>)"
+    }
+  },
+  "workloads": {
+    "analytic_1200": {
+      "description": "Analytic Swaption Grid (1,200 contracts x 15 reps)",
+      "total_evaluations": 18000,
+      "trials": 7,
+      "timings": {
+        "c_scalar": {
+          "median_ms": 7.8436,
+          "min_ms": 7.815,
+          "iqr_ms": 0.0625,
+          "throughput_per_sec": 2294852.3
+        },
+        "c_simd": {
+          "median_ms": 8.0162,
+          "min_ms": 7.857,
+          "iqr_ms": 0.1113,
+          "throughput_per_sec": 2245451.3
+        },
+        "arm64": {
+          "median_ms": 6.6588,
+          "min_ms": 6.6156,
+          "iqr_ms": 0.0811,
+          "throughput_per_sec": 2703193.1
+        }
+      },
+      "speedup_vs_c_scalar": 1.178,
+      "speedup_vs_c_simd": 1.204,
+      "max_abs_diff_bps": 3.0127011996228248e-12
+    },
+    "tree_bermudan_180": {
+      "description": "Trinomial Tree 10NC1 Bermudan (180 trees x N=200 x 8 reps)",
+      "total_evaluations": 1440,
+      "trials": 7,
+      "timings": {
+        "c_scalar": {
+          "median_ms": 152.4355,
+          "min_ms": 148.8323,
+          "iqr_ms": 3.4345,
+          "throughput_per_sec": 9446.6
+        },
+        "c_simd": {
+          "median_ms": 116.4903,
+          "min_ms": 115.9575,
+          "iqr_ms": 0.1031,
+          "throughput_per_sec": 12361.5
+        },
+        "arm64": {
+          "median_ms": 26.3166,
+          "min_ms": 25.9653,
+          "iqr_ms": 0.4936,
+          "throughput_per_sec": 54718.3
+        }
+      },
+      "speedup_vs_c_scalar": 5.792,
+      "speedup_vs_c_simd": 4.426,
+      "max_abs_diff_bps": 2.0946799850207753e-11
+    },
+    "combined_1380": {
+      "description": "Full Combined Grid (1,200 Analytic + 180 Bermudan Trees x 8 reps)",
+      "total_evaluations": 11040,
+      "trials": 7,
+      "timings": {
+        "c_scalar": {
+          "median_ms": 156.5041,
+          "min_ms": 152.5859,
+          "iqr_ms": 0.2372,
+          "throughput_per_sec": 70541.3
+        },
+        "c_simd": {
+          "median_ms": 120.9686,
+          "min_ms": 117.7789,
+          "iqr_ms": 3.2521,
+          "throughput_per_sec": 91263.4
+        },
+        "arm64": {
+          "median_ms": 29.5332,
+          "min_ms": 29.3511,
+          "iqr_ms": 0.2458,
+          "throughput_per_sec": 373816.0
+        }
+      },
+      "speedup_vs_c_scalar": 5.299,
+      "speedup_vs_c_simd": 4.096,
+      "max_abs_diff_bps": 2.0946799850207753e-11
+    }
+  }
+}
