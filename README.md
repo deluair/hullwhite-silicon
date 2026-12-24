@@ -91,9 +91,9 @@ Measured on **Apple M5 Max** (`Darwin 27.3.0`, `arm64`, 7-trial median after war
 
 | Workload | `hullwhite_c` (ms) | `hullwhite_c_simd` (ms) | `hullwhite_arm64` (ms) | Speedup vs C | Speedup vs NEON-C | Max `|Diff|` (bps) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Analytic Swaption Grid** (`1,200 × 15 reps` = `18,000` swaptions) | `7.844` | `8.016` | **`6.659`** | **`1.18×`** | **`1.20×`** | `3.01e-12` |
-| **Trinomial Tree 10NC1 Bermudan** (`180 × N=200 × 8 reps` = `1,440` trees) | `152.435` | `116.490` | **`26.317`** | **`5.79×`** | **`4.43×`** | `2.09e-11` |
-| **Full Combined Grid** (`1,200` Analytic + `180` Trees × `8 reps`) | `156.504` | `120.969` | **`29.533`** | **`5.30×`** | **`4.10×`** | `2.09e-11` |
+| **Analytic Swaption Grid** (`1,200 × 15 reps` = `18,000` swaptions) | `7.570` | `8.004` | **`6.693`** | **`1.13×`** | **`1.20×`** | `3.01e-12` |
+| **Trinomial Tree 10NC1 Bermudan** (`180 × N=200 × 8 reps` = `1,440` trees) | `152.779` | `116.759` | **`26.966`** | **`5.67×`** | **`4.33×`** | `2.09e-11` |
+| **Full Combined Grid** (`1,200` Analytic + `180` Trees × `8 reps`) | `164.760` | `127.053` | **`30.684`** | **`5.37×`** | **`4.14×`** | `2.09e-11` |
 
 ---
 
@@ -123,7 +123,7 @@ All three binaries enforce identical fail-closed runtime contracts (verified by 
 - **One-Factor Parallel Correlation:** Hull-White 1F drives the entire yield curve by a single Brownian motion $W_t$, implying instantaneously perfectly correlated forward rates across maturities. It captures parallel level moves and Bermudan early-exercise timing well, but underprices spread options, CMS steepeners, and multi-factor Bermudan swaptions sensitive to curve-twist decorrelation (which require 2F Hull-White / G2++ or LMM/SABR).
 - **Gaussian Short-Rate Distribution:** Hull-White 1F allows negative short rates with positive probability — useful in ZLB regimes (`2020-08`), but lacks an explicit shifted-lognormal volatility smile across strikes; quoting deep OTM swaption smiles requires time-varying/stochastic volatility (e.g., Cheyette or Hull-White + local vol).
 - **Where We Lose to C / Compiler Code:**
-  - On the **pure analytic Jamshidian grid (`1,200` contracts)**, our speedup is a modest **`1.18×` vs scalar C and `1.20×` vs NEON-C** (unlike the **`4.43×–5.79×`** win on the trinomial tree). Apple's `libm` (`libsystem_m.dylib`) has hand-tuned assembly `exp`/`log`/`erfc` with fast table lookups, and per-contract control flow (Newton convergence breaks + stack framing) limits pure SIMD gain unless contracts are transposed into wide Structure-of-Arrays (SoA) batches.
+  - On the **pure analytic Jamshidian grid (`1,200` contracts)**, our speedup is a modest **`1.13×` vs scalar C and `1.20×` vs NEON-C** (unlike the **`4.33×–5.67×`** win on the trinomial tree). Apple's `libm` (`libsystem_m.dylib`) has hand-tuned assembly `exp`/`log`/`erfc` with fast table lookups, and per-contract control flow (Newton convergence breaks + stack framing) limits pure SIMD gain unless contracts are transposed into wide Structure-of-Arrays (SoA) batches.
   - **Single-threaded execution:** All timings are single-core. On a 16-core Apple Silicon chip, dispatching independent tree calibrations across `pthread` / GCD worker threads scales nearly linearly (~10–12× additional throughput) for large risk books.
   - **Fixed Constant $(a, \sigma)$ Per Tree:** Each tree task uses constant mean reversion $a$ and volatility $\sigma$ calibrated to the full GSW term structure $\theta(t)$; piecewise-constant $\sigma(t)$ calibration to a full co-terminal diagonal swaption strip is outside this kernel's scope.
 
