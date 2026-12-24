@@ -21,12 +21,13 @@ import hashlib
 import io
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -139,7 +140,7 @@ def svensson_zero_yield_pct(
 
 def download_and_pin() -> int:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    fetched_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fetched_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     print(f"Downloading Federal Reserve GSW table: {GSW_URL}")
     gsw_bytes = http_get(GSW_URL, timeout=90)
@@ -236,9 +237,8 @@ def download_and_pin() -> int:
                     params["TAU2"],
                 )
                 err_bps = abs(calc - pub) * 100.0
-                if err_bps > max_svensson_err_bps:
-                    max_svensson_err_bps = err_bps
-        if max_svensson_err_bps > 0.05:
+                max_svensson_err_bps = max(max_svensson_err_bps, err_bps)
+        if max_svensson_err_bps > 0.005:
             raise RuntimeError(
                 f"GSW Svensson check failed on {dt}: max_err={max_svensson_err_bps:.4f} bps"
             )
@@ -307,16 +307,35 @@ def download_and_pin() -> int:
     return 0
 
 
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _is_valid_sha256(val: object) -> bool:
+    return isinstance(val, str) and bool(SHA256_RE.match(val))
+
+
+def _is_pos_int(val: object) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and val > 0
+
+
 def verify_manifest() -> int:
-    """Read-only, fail-closed verification of exact expected file set and SHA-256 digests."""
-    if not DATA_DIR.is_dir():
-        print("FAIL: data/ directory missing", file=sys.stderr)
+    """Read-only, fail-closed verification of exact expected file set, upstream provenance,
+    symlink rejection, and SHA-256 digests.
+    """
+    if DATA_DIR.is_symlink() or not DATA_DIR.is_dir():
+        print("FAIL: data/ directory missing or is a symlink", file=sys.stderr)
         return 1
-    if not MANIFEST_PATH.is_file():
-        print("FAIL: data/manifest.json missing", file=sys.stderr)
+    if MANIFEST_PATH.is_symlink() or not MANIFEST_PATH.is_file():
+        print("FAIL: data/manifest.json missing or is a symlink", file=sys.stderr)
         return 1
 
-    actual_entries = {p.name for p in DATA_DIR.iterdir() if p.name != ".DS_Store"}
+    entries = list(DATA_DIR.iterdir())
+    for p in entries:
+        if p.is_symlink():
+            print(f"FAIL: symlink not allowed in data/: {p.name}", file=sys.stderr)
+            return 1
+
+    actual_entries = {p.name for p in entries}
     missing = EXPECTED_DATA_FILES - actual_entries
     extra = actual_entries - EXPECTED_DATA_FILES
     if missing:
@@ -331,6 +350,39 @@ def verify_manifest() -> int:
     except (OSError, json.JSONDecodeError) as exc:
         print(f"FAIL: corrupt manifest.json: {exc}", file=sys.stderr)
         return 1
+
+    if not isinstance(manifest, dict):
+        print("FAIL: manifest.json root must be an object", file=sys.stderr)
+        return 1
+    if manifest.get("schema") != "hullwhite-silicon-manifest-v1":
+        print("FAIL: manifest.json invalid or missing schema", file=sys.stderr)
+        return 1
+    fetched_utc = manifest.get("fetched_utc")
+    if not isinstance(fetched_utc, str) or not fetched_utc.endswith("Z"):
+        print("FAIL: manifest.json missing valid fetched_utc", file=sys.stderr)
+        return 1
+
+    upstream = manifest.get("upstream")
+    if not isinstance(upstream, dict):
+        print("FAIL: manifest.json missing required 'upstream' provenance section", file=sys.stderr)
+        return 1
+    if upstream.get("gsw_url") != GSW_URL:
+        print("FAIL: manifest.json upstream.gsw_url mismatch", file=sys.stderr)
+        return 1
+    if not _is_valid_sha256(upstream.get("gsw_sha256")):
+        print("FAIL: manifest.json upstream.gsw_sha256 invalid", file=sys.stderr)
+        return 1
+    if not _is_pos_int(upstream.get("gsw_bytes")):
+        print("FAIL: manifest.json upstream.gsw_bytes invalid", file=sys.stderr)
+        return 1
+    fred_shas = upstream.get("fred_series_sha256")
+    if not isinstance(fred_shas, dict) or set(fred_shas.keys()) != set(FRED_SERIES):
+        print("FAIL: manifest.json upstream.fred_series_sha256 set mismatch", file=sys.stderr)
+        return 1
+    for series, digest in fred_shas.items():
+        if not _is_valid_sha256(digest):
+            print(f"FAIL: manifest.json invalid upstream SHA-256 for {series}", file=sys.stderr)
+            return 1
 
     files_meta = manifest.get("files")
     if not isinstance(files_meta, dict):
@@ -348,12 +400,18 @@ def verify_manifest() -> int:
 
     for fname in sorted(expected_pinned):
         fpath = DATA_DIR / fname
-        if not fpath.is_file():
-            print(f"FAIL: {fname} is not a regular file", file=sys.stderr)
+        if fpath.is_symlink() or not fpath.is_file():
+            print(f"FAIL: {fname} is not a regular non-symlink file", file=sys.stderr)
             return 1
         meta = files_meta[fname]
+        if not isinstance(meta, dict):
+            print(f"FAIL: manifest entry for {fname} must be an object", file=sys.stderr)
+            return 1
         expected_sha = meta.get("sha256")
         expected_bytes = meta.get("bytes")
+        if not _is_valid_sha256(expected_sha) or not _is_pos_int(expected_bytes):
+            print(f"FAIL: invalid manifest metadata for {fname}", file=sys.stderr)
+            return 1
         actual_sha = sha256_file(fpath)
         actual_bytes = fpath.stat().st_size
         if actual_sha != expected_sha or actual_bytes != expected_bytes:
@@ -365,7 +423,10 @@ def verify_manifest() -> int:
             )
             return 1
 
-    print(f"PASS: verified {len(expected_pinned)} pinned data files against data/manifest.json")
+    print(
+        f"PASS: verified {len(expected_pinned)} pinned data files & upstream provenance "
+        f"against data/manifest.json"
+    )
     return 0
 
 

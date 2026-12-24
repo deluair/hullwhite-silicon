@@ -78,6 +78,7 @@ HW_ERR_MMAP = 11
 HW_ERR_ALIAS = 12
 HW_ERR_OUTPUT_IO = 13
 HW_ERR_NONFIN_OUT = 14
+HW_ERR_CONVERGENCE = 15
 
 # Workspace layout for HWTreeWork (mmap'd MAP_PRIVATE | MAP_ANON, 512 KiB)
 # Each array has 4112 doubles = 32896 bytes (aligned to 64B, with 4-double pad before & after!)
@@ -115,6 +116,8 @@ class Consts:
         self.neg_one = a.const_f64x2(-1.0)
         self.neg_two = a.const_f64x2(-2.0)
         self.inf = a.const_u64x2(0x7FF0000000000000)
+        self.neg_inf = a.const_u64x2(0xFFF0000000000000)
+        self.qnan = a.const_u64x2(0x7FF8000000000000)
         self.u64_zero = a.const_u64x2(0)
         self.u64_one = a.const_u64x2(1)
         self.u64_1023 = a.const_u64x2(1023)
@@ -141,8 +144,9 @@ class Consts:
         # _erfc_2d & _phi_2d (Cody 1969 exact double coefficients)
         self.c_046875 = a.const_f64x2(0.46875)
         self.c_4_0 = a.const_f64x2(4.0)
+        self.c_1_5 = a.const_f64x2(1.5)
         self.c_27_3 = a.const_f64x2(27.3)
-        self.c_5_65 = a.const_f64x2(5.65)
+        self.c_phi_tail = a.const_f64x2(4.0 * math.sqrt(2.0))
         self.c_38_6 = a.const_f64x2(38.6)
         self.c_16_0 = a.const_f64x2(16.0)
         self.c_inv16 = a.const_f64x2(1.0 / 16.0)
@@ -212,7 +216,38 @@ class Consts:
         self.c_neg1_3 = a.const_f64x2(-1.0 / 3.0)
         self.c_7_6 = a.const_f64x2(7.0 / 6.0)
         self.c_1e_14 = a.const_f64x2(1e-14)
+        self.c_1e_15 = a.const_f64x2(1e-15)
+        self.c_1e_11 = a.const_f64x2(1e-11)
+        self.c_neg_half = a.const_f64x2(-0.5)
         self.c_2048 = a.const_f64x2(2048.0)
+
+        # 20-point Gauss-Hermite positive nodes & normalized N(0, 1) weights (5 .2d pairs)
+        gh_z_vals = [
+            0.34696415708135597,
+            1.0429453488027509,
+            1.7452473208141268,
+            2.4586636111723679,
+            3.1890148165533896,
+            3.9439673506573163,
+            4.7345813340460552,
+            5.5787388058932015,
+            6.5105901570136542,
+            7.6190485416797582,
+        ]
+        gh_w_vals = [
+            0.26079306344955477,
+            0.16173933398400003,
+            0.061506372063976959,
+            0.013997837447100996,
+            0.0018301031310804924,
+            0.00012882627996192942,
+            4.4021210902308646e-06,
+            6.127490259982928e-08,
+            2.4820623623151797e-10,
+            1.2578006724379264e-13,
+        ]
+        self.gh_z = [a.const_f64x2(gh_z_vals[2 * i], gh_z_vals[2 * i + 1]) for i in range(5)]
+        self.gh_w = [a.const_f64x2(gh_w_vals[2 * i], gh_w_vals[2 * i + 1]) for i in range(5)]
 
 
 def emit_add_large(a: Asm, rd: int, rn: int, val: int, tmp: int = 15) -> None:
@@ -319,8 +354,11 @@ def emit_exp_2d(a: Asm, c: Consts) -> None:
 
 
 def emit_ln_2d(a: Asm, c: Consts) -> None:
-    """v0.2d = ln(v0.2d). Branchless 2^54 subnormal-safe, pure NEON, preserves GPRs & v8..v15, v21..v31."""
+    """v0.2d = ln(v0.2d). Branchless 2^54 subnormal-safe + IEEE-754 x<=0 guard (-Inf/NaN).
+    Pure NEON, preserves GPRs & v8..v15, v21..v31.
+    """
     a.label("_ln_2d")
+    a.mov_16b(20, 0)       # save original x for x <= 0 domain guard
     emit_ld_const(a, 1, c.c_2m500)
     a.fcmgt_2d(16, 1, 0)  # mask_sub = (x < 2^-500)
     emit_ld_const(a, 2, c.c_2p54)
@@ -397,7 +435,16 @@ def emit_ln_2d(a: Asm, c: Consts) -> None:
     emit_ld_const(a, 2, c.ln2_hi)
     a.fmla_2d(18, 4, 1)
     a.fmla_2d(18, 4, 2)
-    a.mov_16b(0, 18)
+
+    # IEEE-754 domain guard: x > 0 -> ln(x); x == 0 -> -Inf; x < 0 or NaN -> qNaN
+    emit_ld_const(a, 1, c.zero)
+    a.fcmge_2d(2, 20, 1)   # v2 = (x >= 0.0)
+    a.fcmgt_2d(3, 20, 1)   # v3 = (x > 0.0)
+    emit_ld_const(a, 4, c.neg_inf)
+    emit_ld_const(a, 5, c.qnan)
+    a.bsl_16b(2, 4, 5)     # (x >= 0) ? -Inf : qNaN
+    a.bsl_16b(3, 18, 2)    # (x > 0) ? ln(x) : ((x == 0) ? -Inf : qNaN)
+    a.mov_16b(0, 3)
     a.ret()
 
 
@@ -423,10 +470,8 @@ def _emit_erfc_r1_eval(a: Asm, c: Consts, x_reg: int, y_reg: int, dst: int) -> N
     a.fmls_2d(dst, x_reg, 2)
 
 
-def _emit_erfc_r2_eval(a: Asm, c: Consts, y_reg: int, dst: int) -> None:
-    """Compute unsigned erfc(y) in Region 2 (0.46875 < y <= 4.0) via Estrin + 1 _exp_2d call."""
-    # Numerator coeffs y^0..y^8: C[7], C[6], C[5], C[4], C[3], C[2], C[1], C[0], C[8]
-    # Denominator coeffs y^0..y^8: D[7], D[6], D[5], D[4], D[3], D[2], D[1], D[0], 1.0
+def _emit_erfc_r2_rational(a: Asm, c: Consts, y_reg: int, dst: int) -> None:
+    """Compute Cody R2 rational num(y)/den(y) into dst via Estrin. Clobbers v0..v7, v21..v23."""
     a.fmul_2d(21, y_reg, y_reg)  # v21 = y2
     a.fmul_2d(22, 21, 21)        # v22 = y4
     a.fmul_2d(23, 22, 22)        # v23 = y8
@@ -466,8 +511,29 @@ def _emit_erfc_r2_eval(a: Asm, c: Consts, y_reg: int, dst: int) -> None:
     a.fmla_2d(4, 2, 22)          # d07
     a.fadd_2d(4, 4, 23)          # den in v4
 
-    a.fdiv_2d(22, 0, 4)          # v22 = num / den (preserved across _exp_2d!)
-    a.fneg_2d(0, 21)             # -y^2
+    a.fdiv_2d(dst, 0, 4)         # num / den
+
+
+def _emit_erfc_r2_eval(a: Asm, c: Consts, y_reg: int, dst: int) -> None:
+    """Compute unsigned erfc(y) in Region 2 (0.46875 < y <= 4.0) via Estrin + Cody split-y^2."""
+    _emit_erfc_r2_rational(a, c, y_reg, 22)  # v22 = num/den (preserved across _exp_2d)
+
+    # Cody (1969) exact split y_hi = floor(y*16)/16 to eliminate y^2 rounding amplification
+    emit_ld_const(a, 4, c.c_16_0)
+    emit_ld_const(a, 5, c.c_inv16)
+    a.fmul_2d(6, y_reg, 4)
+    a.frintm_2d(6, 6)
+    a.fmul_2d(6, 6, 5)           # y_hi
+    a.fsub_2d(7, y_reg, 6)       # y - y_hi
+    a.fadd_2d(1, y_reg, 6)       # y + y_hi
+    a.fmul_2d(23, 7, 1)          # v23 = (y - y_hi)*(y + y_hi)
+
+    a.fmul_2d(0, 6, 6)
+    a.fneg_2d(0, 0)
+    a.bl("_exp_2d")
+    a.fmul_2d(22, 22, 0)
+
+    a.fneg_2d(0, 23)
     a.bl("_exp_2d")
     a.fmul_2d(dst, 22, 0)
 
@@ -622,18 +688,22 @@ def emit_erfc_2d(a: Asm, c: Consts) -> None:
 
 
 def emit_phi_2d(a: Asm, c: Consts) -> None:
-    """v0.2d = Phi(v0.2d) = 0.5 * erfc(-x / sqrt(2)) with exact deep-tail exp(-0.5*x^2) split."""
+    """v0.2d = Phi(v0.2d) = 0.5 * erfc(-x / sqrt(2)) with seamless exact -0.5*x^2 split.
+    - |x| < 1.5: direct 0.5 * erfc(-x / sqrt(2)) (< 2 ULP, 0/1 exp calls)
+    - 1.5 <= |x| < 4*sqrt(2): Cody R2 rational + exact -0.5*x_hi^2 split (zero INV_SQRT2 amplification)
+    - |x| >= 4*sqrt(2): Cody R3 rational + exact -0.5*x_hi^2 split (exact alignment at 4*sqrt(2))
+    """
     a.label("_phi_2d")
     a.stp_x(FP, LR, SP, -16, "pre")
     a.fabs_2d(1, 0)
-    emit_ld_const(a, 2, c.c_5_65)
-    a.fcmgt_2d(3, 1, 2)  # any lane |x| > 5.65?
+    emit_ld_const(a, 2, c.c_1_5)
+    a.fcmge_2d(3, 1, 2)  # any lane |x| >= 1.5?
     a.umov_x_d(0, 3, 0)
     a.umov_x_d(1, 3, 1)
     a.orr_reg(2, 0, 1)
-    a.cbnz(2, "_phi_deep_tail")
+    a.cbnz(2, "_phi_split_exp")
 
-    # Fast path (99.9% of financial ZBO/Swaption arguments): |x| <= 5.65
+    # Fast path (central region |x| < 1.5): zero INV_SQRT2 amplification
     emit_ld_const(a, 1, c.inv_sqrt2)
     a.fneg_2d(0, 0)
     a.fmul_2d(0, 0, 1)
@@ -643,39 +713,71 @@ def emit_phi_2d(a: Asm, c: Consts) -> None:
     a.ldp_x(FP, LR, SP, 16, "post")
     a.ret()
 
-    # Exact deep-tail path: avoids INV_SQRT2 rounding amplification in exp(-0.5*x^2)
-    a.label("_phi_deep_tail")
-    # Save x (v0) and |x| (v1) on stack (32B) because _erfc_2d uses v24..v31!
+    # Exact -0.5 * x^2 split path for |x| >= 1.5 (seamless across R2/R3 boundary 4*sqrt(2)!)
+    a.label("_phi_split_exp")
+    # Stack frame (48 B): [0]=x, [16]=|x|, [32]=mask_ge15
     a.stp_q(0, 1, SP, -48, "pre")
-    a.str_q(3, SP, 32)  # mask_deep
+    a.str_q(3, SP, 32)
+    a.and_reg(4, 0, 1)   # x4 != 0 iff BOTH lanes >= 1.5
+    a.cbnz(4, "_phi_no_central")
 
+    # Mixed vector with one lane < 1.5: evaluate standard 0.5*erfc(-x/sqrt(2)) into v29
     emit_ld_const(a, 2, c.inv_sqrt2)
     a.fneg_2d(0, 0)
     a.fmul_2d(0, 0, 2)
     a.bl("_erfc_2d")
     emit_ld_const(a, 2, c.half)
-    a.fmul_2d(29, 0, 2)  # v29 = standard Phi for non-deep lanes
+    a.fmul_2d(29, 0, 2)
 
-    a.ldp_q(24, 25, SP, 0)  # v24 = x, v25 = |x|
+    a.label("_phi_no_central")
+    a.ldp_q(24, 25, SP, 0)       # v24 = x, v25 = |x|
     emit_ld_const(a, 2, c.inv_sqrt2)
+    a.fmul_2d(26, 25, 2)         # v26 = y = |x| / sqrt(2)
+
+    # Test which lanes are in R3 (|x| >= 4*sqrt(2), guaranteeing y >= 4.0!)
+    emit_ld_const(a, 3, c.c_phi_tail)
+    a.fcmge_2d(27, 25, 3)        # v27 = mask_r3 (|x| >= 4*sqrt(2))
+    a.umov_x_d(0, 27, 0)
+    a.umov_x_d(1, 27, 1)
+    a.orr_reg(2, 0, 1)
+    a.cbz(2, "_phi_r2_rat_only")
+    a.and_reg(3, 0, 1)
+    a.cbnz(3, "_phi_r3_rat_only")
+
+    # Mixed R2 + R3: compute both rationals and blend via mask_r3 (v27)
+    _emit_erfc_r2_rational(a, c, 26, 28)   # v28 = R2(y)
     emit_ld_const(a, 3, c.c_4_0)
-    a.fmul_2d(21, 25, 2)
-    a.fmax_2d(21, 21, 3)  # y_safe = max(|x|/sqrt(2), 4.0)
+    a.fmax_2d(21, 26, 3)                   # y_safe >= 4.0 (clamps ONLY the inactive R2 lane!)
+    _emit_erfc_r3_rational(a, c, 21, 22)   # v22 = R3(y_safe)
+    a.mov_16b(3, 27)
+    a.bsl_16b(3, 22, 28)
+    a.mov_16b(22, 3)                       # v22 = blended rational
+    a.b("_phi_apply_exp")
+
+    a.label("_phi_r2_rat_only")
+    _emit_erfc_r2_rational(a, c, 26, 22)
+    a.b("_phi_apply_exp")
+
+    a.label("_phi_r3_rat_only")
+    emit_ld_const(a, 3, c.c_4_0)
+    a.fmax_2d(21, 26, 3)
     _emit_erfc_r3_rational(a, c, 21, 22)
+
+    a.label("_phi_apply_exp")
     emit_ld_const(a, 2, c.half)
-    a.fmul_2d(22, 22, 2)
+    a.fmul_2d(22, 22, 2)                   # 0.5 * rat
 
     # Exact split of -0.5 * |x|^2 using x_hi = floor(|x|*16)/16
     emit_ld_const(a, 4, c.c_16_0)
     emit_ld_const(a, 5, c.c_inv16)
     a.fmul_2d(6, 25, 4)
     a.frintm_2d(6, 6)
-    a.fmul_2d(6, 6, 5)  # x_hi
+    a.fmul_2d(6, 6, 5)                     # x_hi
     a.fsub_2d(7, 25, 6)
     a.fadd_2d(1, 25, 6)
     a.fmul_2d(23, 7, 1)
     emit_ld_const(a, 2, c.half)
-    a.fmul_2d(23, 23, 2)  # 0.5*(|x|-x_hi)*(|x|+x_hi)
+    a.fmul_2d(23, 23, 2)                   # 0.5*(|x|-x_hi)*(|x|+x_hi)
 
     a.fmul_2d(0, 6, 6)
     a.fmul_2d(0, 0, 2)
@@ -694,12 +796,12 @@ def emit_phi_2d(a: Asm, c: Consts) -> None:
     a.bsl_16b(2, 3, 22)
     # If x > 0: 1.0 - res; else res
     emit_ld_const(a, 4, c.zero)
-    a.fcmgt_2d(5, 24, 4)  # x > 0
+    a.fcmgt_2d(5, 24, 4)
     emit_ld_const(a, 6, c.one)
     a.fsub_2d(7, 6, 2)
-    a.bsl_16b(5, 7, 2)  # v5 = exact deep-tail Phi
+    a.bsl_16b(5, 7, 2)                     # v5 = exact split-exp Phi
 
-    a.ldr_q(3, SP, 32)  # mask_deep
+    a.ldr_q(3, SP, 32)                     # mask_ge15
     a.bsl_16b(3, 5, 29)
     a.mov_16b(0, 3)
     a.add_imm(SP, SP, 48)
@@ -812,6 +914,8 @@ def emit_validate_analytic(a: Asm, c: Consts) -> None:
     # Domain loop over legs
     emit_ld_const_d(a, 5, c.zero)
     emit_ld_const_d(a, 6, c.two)
+    emit_ld_const_d(a, 4, c.one)
+    a.ldr_d(3, 19, 32)  # K
     a.ldr_d(7, 19, 16)  # prev_T = T0
     a.add_imm(4, 19, 64)          # T_pay
     a.add_reg(5, 4, 21, lsl=3)    # P_pay
@@ -830,6 +934,13 @@ def emit_validate_analytic(a: Asm, c: Consts) -> None:
     a.ldr_d_reg(2, 6, 7)
     a.fcmp_d(2, 5)
     a.b_cond("le", "_va_err_df")
+    # For Cap (4) / Floor (5), require 1 + K*tau > 0
+    a.cmp_imm(23, 4)
+    a.b_cond("lo", "_va_leg_next")
+    a.fmadd_d(0, 3, 2, 4)
+    a.fcmp_d(0, 5)
+    a.b_cond("le", "_va_err_df")
+    a.label("_va_leg_next")
     a.add_imm(7, 7, 1)
     a.cmp_reg(7, 24)
     a.b_cond("lo", "_va_leg_loop")
@@ -916,6 +1027,27 @@ def emit_validate_tree(a: Asm, c: Consts) -> None:
     a.cmp_imm(25, 1)
     a.b_cond("hi", "_vt_err_tree")
     a.cbz(26, "_vt_err_tree")
+    a.cmp_imm(26, 16)
+    a.b_cond("hi", "_vt_err_tree")
+
+    # Strict exercise schedule validation:
+    # ex_mask[N] must be 0 (no maturity-only exercise), ex_mask[0..N-1] in {0,1}, count == n_ex
+    a.add_imm(4, 19, 64)
+    a.add_reg(4, 4, 23, lsl=4)  # x4 = ex_mask
+    a.ldrb_reg(5, 4, 24)        # ex_mask[N]
+    a.cbnz(5, "_vt_err_tree")
+    a.movz(5, 0, 0)             # m = 0
+    a.movz(7, 0, 0)             # valid_ex = 0
+    a.label("_vt_ex_loop")
+    a.ldrb_reg(6, 4, 5)
+    a.cmp_imm(6, 1)
+    a.b_cond("hi", "_vt_err_tree")
+    a.add_reg(7, 7, 6)
+    a.add_imm(5, 5, 1)
+    a.cmp_reg(5, 24)
+    a.b_cond("lo", "_vt_ex_loop")
+    a.cmp_reg(7, 26)
+    a.b_cond("ne", "_vt_err_tree")
 
     # Check P_M[0..N] and cpn[0..N] finite
     a.add_imm(0, 19, 64)
@@ -1100,9 +1232,10 @@ def emit_solve_analytic_batch_clean(a: Asm, c: Consts) -> None:
     emit_ld_const_d(a, 0, c.one)
     a.fdiv_d(14, 0, 8)  # v14[0] = inv_a
 
-    # Compute [-2*a*T0, -a*T_last] in one _exp_2d call
+    # Compute [-2*a*T0, -a*(T_last - T0)] in one _exp_2d call
     a.sub_imm(5, 26, 1)
     a.ldr_d_reg(1, 27, 5)  # T_last
+    a.fsub_d(1, 1, 10)     # T_last - T0
     emit_ld_const_d(a, 2, c.neg_two)
     a.fmul_d(0, 2, 8)
     a.fmul_d(0, 0, 10)
@@ -1122,27 +1255,46 @@ def emit_solve_analytic_batch_clean(a: Asm, c: Consts) -> None:
     a.fmul_d(5, 5, 3)
     a.ins_d_lane(15, 1, 5, 0)  # v15[1] = var_fac
 
-    # Exact affine ZCB fit check: |exp(ln(P_last) + B0*r0 - B0*r0) - P_last|
+    # Non-circular affine bond consistency check via 20-point Gauss-Hermite quadrature:
+    # P_quad(0, T_last) = P0 * E^{Q^{T0}}[Atil(T0, T_last) * exp(-B(T0, T_last) * x_{T0})]
+    # where s = B(T0, T_last) * sig_sqrt, Atil_last = (P_last / P0) * exp(-0.5 * s^2)
     a.ins_d_lane(6, 0, 0, 1)
     a.fsub_d(6, 1, 6)
-    a.fmul_d(24, 6, 14)  # B0
+    a.fmul_d(24, 6, 14)    # B_last = (1 - exp(-a*(T_last - T0))) / a
+    a.fmul_d(24, 24, 15)   # s = B_last * sig_sqrt
     a.add_reg(6, 27, 21, lsl=3)
     a.sub_imm(5, 26, 1)
-    a.ldr_d_reg(25, 6, 5)  # P_last
-    a.fmov_d(0, 11)
-    a.ins_d_lane(0, 1, 25, 0)
-    a.bl("_ln_2d")
-    a.fneg_d(1, 0)
-    a.fdiv_d(1, 1, 10)
-    a.ins_d_lane(2, 0, 0, 1)
-    a.fmadd_d(3, 24, 1, 2)
-    a.fmsub_d(0, 24, 1, 3)
+    a.ldr_d_reg(28, 6, 5)  # d28 = P_last
+    a.ins_d_lane(14, 1, 28, 0)  # v14[1] = P_last
+
+    # Compute Atil_last = (P_last / P0) * exp(-0.5 * s^2) into d29
+    a.fmul_d(0, 24, 24)
+    emit_ld_const_d(a, 3, c.half)
+    a.fmul_d(0, 0, 3)
+    a.fneg_d(0, 0)
     a.dup_2d_lane(0, 0, 0)
     a.bl("_exp_2d")
-    a.fsub_d(0, 0, 25)
+    a.fdiv_d(1, 28, 11)    # P_last / P0
+    a.fmul_d(29, 1, 0)     # d29 = Atil_last
+
+    # Evaluate sum_{i=0..9} w_i * (exp(+s*z_i) + exp(-s*z_i)) using 5 NEON .2d pairs
+    a.dup_2d_lane(25, 24, 0)   # v25 = [s, s]
+    emit_ld_const(a, 26, c.zero)
+    emit_ld_const(a, 27, c.one)
+    for p_idx in range(5):
+        emit_ld_const(a, 1, c.gh_z[p_idx])
+        a.fmul_2d(0, 25, 1)
+        a.bl("_exp_2d")
+        a.fdiv_2d(1, 27, 0)
+        a.fadd_2d(0, 0, 1)
+        emit_ld_const(a, 2, c.gh_w[p_idx])
+        a.fmla_2d(26, 0, 2)
+    a.faddp_d(26, 26)          # d26 = E_GH[exp(-s * Z)]
+    a.fmul_d(0, 11, 29)        # P0 * Atil_last
+    a.fmul_d(0, 0, 26)         # P_quad
+    a.fsub_d(0, 0, 28)         # P_quad - P_last
     a.fabs_d(0, 0)
-    a.str_d(0, 22, 24)
-    a.ins_d_lane(14, 1, 25, 0)  # v14[1] = P_last
+    a.str_d(0, 22, 24)         # out[t].zcb_fit_err
 
     a.cmp_imm(25, 1)
     a.b_cond("ls", "_sa_zbo")
@@ -1310,9 +1462,18 @@ def emit_solve_analytic_batch_clean(a: Asm, c: Consts) -> None:
     a.sub_imm(SP, SP, 96)  # frame: [0]=ann, [8]=x_star, [16]=total, [32]=Xk, [48]=arg2, [64]=P_pay, [80]=phi1
     a.str_d(24, SP, 0)
 
-    # Newton-Raphson loop
+    # Safeguarded bracketed Newton-Bisection (max 64 iters, enforces |sum c_k P(r*) - 1| <= 1e-11)
+    # Registers preserved across _exp_2d:
+    #   d24 = x_star, d29 = x_lo (diff >= 0), d30 = x_hi (diff <= 0)
+    #   x9  = has_lo, x10 = has_hi, x12 = remaining_iters (64), x15 = converged (0/1)
     emit_ld_const_d(a, 24, c.zero)
-    a.movz(12, 12, 0)
+    emit_ld_const_d(a, 29, c.zero)
+    emit_ld_const_d(a, 30, c.zero)
+    a.movz(9, 0, 0)
+    a.movz(10, 0, 0)
+    a.movz(15, 0, 0)
+    a.movz(12, 64, 0)
+
     a.label("_sa_nr_iter")
     emit_ld_const(a, 25, c.zero)
     emit_ld_const(a, 26, c.zero)
@@ -1364,17 +1525,192 @@ def emit_solve_analytic_batch_clean(a: Asm, c: Consts) -> None:
 
     a.label("_sa_nr_upd")
     emit_ld_const_d(a, 1, c.one)
-    a.fsub_d(25, 25, 1)
-    a.fdiv_d(25, 25, 26)
-    a.fsub_d(24, 24, 25)
-    a.fabs_d(25, 25)
-    emit_ld_const_d(a, 2, c.c_1e_14)
-    a.fcmp_d(25, 2)
-    a.b_cond("lt", "_sa_nr_done")
+    a.fsub_d(25, 25, 1)     # d25 = diff = f - 1.0
+
+    # Check if diff is finite (exp_bits != 0x7FF) -> x6 = 1 if finite, 0 otherwise
+    a.movz(1, 0x7FF, 0)
+    a.lsl_imm(1, 1, 52)     # x1 = 0x7FF0000000000000
+    a.fmov_x_d(0, 25)
+    a.and_reg(0, 0, 1)
+    a.cmp_reg(0, 1)
+    a.movz(6, 0, 0)
+    a.movz(7, 1, 0)
+    a.csel(6, 7, 6, "ne")   # x6 = diff_is_finite
+
+    # Early exact convergence: diff_is_finite && |diff| <= 1e-15
+    a.cbz(6, "_sa_nr_bracket")
+    a.fabs_d(2, 25)
+    emit_ld_const_d(a, 3, c.c_1e_15)
+    a.fcmp_d(2, 3)
+    a.b_cond("gt", "_sa_nr_bracket")
+    a.movz(15, 1, 0)
+    a.b("_sa_nr_done")
+
+    # Update bracket [x_lo, x_hi] where diff(x_lo) >= 0, diff(x_hi) <= 0
+    a.label("_sa_nr_bracket")
+    a.fcmp_d_zero(25)
+    a.b_cond("gt", "_sa_nr_upd_lo")
+    a.b_cond("lt", "_sa_nr_upd_hi")
+    # diff is NaN (exact 0.0 already returned above): handle overflow-induced 0*Inf gracefully
+    a.cbz(10, "_sa_nr_nan_chk_both")
+    a.cbnz(9, "_sa_nr_nan_chk_both")
+    a.fcmp_d(24, 30)
+    a.b_cond("ge", "_sa_nr_nan_chk_both")
+    a.fmov_d(29, 24)
+    a.movz(9, 1, 0)
+    a.label("_sa_nr_nan_chk_both")
+    a.and_reg(0, 9, 10)
+    a.cbz(0, "_sa_nr_fail")
+    a.fadd_d(24, 29, 30)
+    emit_ld_const_d(a, 2, c.half)
+    a.fmul_d(24, 24, 2)
+    a.b("_sa_nr_next")
+
+    a.label("_sa_nr_upd_lo")
+    a.cbz(9, "_sa_nr_set_lo")
+    a.fcmp_d(24, 29)
+    a.b_cond("le", "_sa_nr_try_newton")
+    a.label("_sa_nr_set_lo")
+    a.fmov_d(29, 24)
+    a.movz(9, 1, 0)
+    a.b("_sa_nr_try_newton")
+
+    a.label("_sa_nr_upd_hi")
+    a.cbz(10, "_sa_nr_set_hi")
+    a.fcmp_d(24, 30)
+    a.b_cond("ge", "_sa_nr_try_newton")
+    a.label("_sa_nr_set_hi")
+    a.fmov_d(30, 24)
+    a.movz(10, 1, 0)
+
+    # Try safeguarded Newton step if diff & df are finite and df != 0
+    a.label("_sa_nr_try_newton")
+    a.cbz(6, "_sa_nr_fallback")       # diff must be finite
+    a.fmov_x_d(0, 26)
+    a.and_reg(0, 0, 1)
+    a.cmp_reg(0, 1)
+    a.b_cond("eq", "_sa_nr_fallback") # df must be finite
+    a.fcmp_d_zero(26)
+    a.b_cond("eq", "_sa_nr_fallback") # df != 0
+
+    a.fdiv_d(0, 25, 26)               # d0 = step = diff / df
+    a.fmov_x_d(2, 0)
+    a.and_reg(2, 2, 1)
+    a.cmp_reg(2, 1)
+    a.b_cond("eq", "_sa_nr_fallback") # step must be finite
+
+    # Converged if |step| < 1e-14 AND |diff| <= 1e-11
+    a.fabs_d(2, 0)
+    emit_ld_const_d(a, 3, c.c_1e_14)
+    a.fcmp_d(2, 3)
+    a.b_cond("ge", "_sa_nr_clamp_step")
+    a.fabs_d(2, 25)
+    emit_ld_const_d(a, 3, c.c_1e_11)
+    a.fcmp_d(2, 3)
+    a.b_cond("gt", "_sa_nr_clamp_step")
+    a.fsub_d(24, 24, 0)
+    a.movz(15, 1, 0)
+    a.b("_sa_nr_done")
+
+    # If unbracketed (!(has_lo && has_hi)), clamp step to [-0.5, +0.5] to avoid overflow leaps
+    a.label("_sa_nr_clamp_step")
+    a.and_reg(3, 9, 10)
+    a.cbnz(3, "_sa_nr_cand")
+    emit_ld_const_d(a, 2, c.half)
+    emit_ld_const_d(a, 3, c.c_neg_half)
+    a.fmin_d(0, 0, 2)
+    a.fmax_d(0, 0, 3)
+
+    a.label("_sa_nr_cand")
+    a.fsub_d(1, 24, 0)                # d1 = x_next = x_star - step
+    # Verify x_next is strictly inside current bracket / search direction
+    a.cbz(9, "_sa_nr_chk_hi_only")
+    a.fcmp_d(1, 29)
+    a.b_cond("le", "_sa_nr_fallback")
+    a.cbz(10, "_sa_nr_accept")
+    a.fcmp_d(1, 30)
+    a.b_cond("ge", "_sa_nr_fallback")
+    a.b("_sa_nr_accept")
+
+    a.label("_sa_nr_chk_hi_only")
+    a.fcmp_d(1, 30)
+    a.b_cond("ge", "_sa_nr_fallback")
+
+    a.label("_sa_nr_accept")
+    a.fmov_d(24, 1)
+    a.b("_sa_nr_next")
+
+    # Fallback: bisect if bracketed, else expand by +/- 0.5
+    a.label("_sa_nr_fallback")
+    a.and_reg(3, 9, 10)
+    a.cbz(3, "_sa_nr_expand")
+    a.fadd_d(24, 29, 30)
+    emit_ld_const_d(a, 2, c.half)
+    a.fmul_d(24, 24, 2)
+    a.b("_sa_nr_next")
+
+    a.label("_sa_nr_expand")
+    emit_ld_const_d(a, 2, c.half)
+    a.cbz(9, "_sa_nr_exp_left")
+    a.fadd_d(24, 29, 2)               # x_lo + 0.5
+    a.b("_sa_nr_next")
+    a.label("_sa_nr_exp_left")
+    a.fsub_d(24, 30, 2)               # x_hi - 0.5
+
+    a.label("_sa_nr_next")
     a.subs_imm(12, 12, 1)
     a.b_cond("ne", "_sa_nr_iter")
 
+    # Final verification if loop exited without setting converged (x15 == 0)
     a.label("_sa_nr_done")
+    a.cbnz(15, "_sa_nr_ok")
+    # Evaluate f(x_star) one final time to verify |f - 1| <= 1e-11
+    emit_ld_const_d(a, 25, c.zero)
+    a.movz(11, 0, 0)
+    a.label("_sa_nr_fchk_loop")
+    a.cmp_reg(11, 26)
+    a.b_cond("hs", "_sa_nr_fchk_eval")
+    a.lsl_imm(14, 11, 3)
+    a.add_reg(14, 23, 14)
+    a.ldr_d(1, 14, 0)
+    a.fmul_d(0, 1, 24)
+    a.fneg_d(0, 0)
+    a.dup_2d_lane(0, 0, 0)
+    a.bl("_exp_2d")
+    a.lsl_imm(14, 11, 3)
+    a.add_reg(14, 23, 14)
+    a.ldr_d(2, 14, 512)
+    a.ldr_d(3, 14, 1024)
+    a.fmul_d(0, 0, 2)
+    a.fmul_d(0, 0, 3)
+    a.fadd_d(25, 25, 0)
+    a.add_imm(11, 11, 1)
+    a.b("_sa_nr_fchk_loop")
+
+    a.label("_sa_nr_fchk_eval")
+    emit_ld_const_d(a, 1, c.one)
+    a.fsub_d(25, 25, 1)
+    a.movz(1, 0x7FF, 0)
+    a.lsl_imm(1, 1, 52)
+    a.fmov_x_d(0, 24)
+    a.and_reg(0, 0, 1)
+    a.cmp_reg(0, 1)
+    a.b_cond("eq", "_sa_nr_fail")
+    a.fmov_x_d(0, 25)
+    a.and_reg(0, 0, 1)
+    a.cmp_reg(0, 1)
+    a.b_cond("eq", "_sa_nr_fail")
+    a.fabs_d(25, 25)
+    emit_ld_const_d(a, 2, c.c_1e_11)
+    a.fcmp_d(25, 2)
+    a.b_cond("le", "_sa_nr_ok")
+
+    a.label("_sa_nr_fail")
+    a.add_imm(SP, SP, 96)
+    a.movz(0, HW_ERR_CONVERGENCE, 0)
+    a.b("_sa_epilogue")
+
+    a.label("_sa_nr_ok")
     a.str_d(24, SP, 8)
     emit_ld_const_d(a, 0, c.zero)
     a.str_d(0, SP, 16)
@@ -1666,6 +2002,8 @@ def emit_solve_analytic_batch_clean(a: Asm, c: Consts) -> None:
     a.b_cond("ne", "_sa_task_loop")
 
     a.label("_sa_done")
+    a.movz(0, HW_OK, 0)
+    a.label("_sa_epilogue")
     a.ldp_q(14, 15, SP, 96)
     a.ldp_q(12, 13, SP, 64)
     a.ldp_q(10, 11, SP, 32)
@@ -1996,18 +2334,23 @@ def emit_solve_tree_batch(a: Asm, c: Consts) -> None:
     a.label("_st_s2_gather_prep")
     # Vectorized gather over idx = lo_n .. hi_n!
     # Qnext[idx] = dfa * (Qcur[idx-1]*dpu[idx-1] + Qcur[idx]*dpm[idx] + Qcur[idx+1]*dpd[idx+1])
-    # Simultaneously accumulate vzsum (v27) and vsm_next (v28) in the SAME pass!
+    # Simultaneously accumulate vzsum (v27) and dual-accumulator vsm_next (v28, v14) in ONE pass!
     emit_ld_const(a, 27, c.zero)  # vzsum
-    emit_ld_const(a, 28, c.zero)  # vsm_next
+    emit_ld_const(a, 28, c.zero)  # vsm_next_0
+    emit_ld_const(a, 14, c.zero)  # vsm_next_1 (breaks 2-FMA serial dependency!)
 
     a.mov_reg(4, 7)           # idx = lo_n
-    # Setup running byte pointers shifted by -8 so Qcur[idx-1] is at [x0, #0] and ALL LDPs are 16B-aligned!
+    # Setup running byte pointers so ALL LDPs are 16B-aligned with zero per-iter address math!
     a.lsl_imm(3, 4, 3)        # idx * 8
     a.add_reg(0, 8, 3)
-    a.sub_imm(0, 0, 8)        # x0 = &Qcur[idx - 1]
-    a.add_reg(1, 9, 3)        # x1 = &Qnext[idx]
+    a.sub_imm(0, 0, 8)        # x0  = &Qcur[idx - 1]
+    a.add_reg(1, 9, 3)        # x1  = &Qnext[idx]
     a.add_reg(2, 25, 3)
-    a.sub_imm(2, 2, 8)        # x2 = &dpu[idx - 1]
+    a.sub_imm(2, 2, 8)        # x2  = &dpu[idx - 1]
+    a.add_reg(6, 26, 3)       # x6  = &dpm[idx]
+    a.add_reg(7, 27, 3)
+    a.add_imm(7, 7, 8)        # x7  = &dpd[idx + 1]
+    a.add_reg(16, 12, 3)      # x16 = &df_j[idx]
     # Load initial left neighbor pair v16 = [Qcur[idx-1], Qcur[idx]]
     a.ldr_q(16, 0, 0)
 
@@ -2023,13 +2366,10 @@ def emit_solve_tree_batch(a: Asm, c: Consts) -> None:
     a.ext_16b(19, 16, 17, 8)  # [Q[i],   Q[i+1]]
     a.ext_16b(20, 17, 18, 8)  # [Q[i+2], Q[i+3]]
 
-    # Load dpu[i-1..i+2], dpm[i..i+3], dpd[i+1..i+4] via 3 single LDPs!
-    a.ldp_q(21, 22, 2, 0)     # dpu[i-1..i], dpu[i+1..i+2]
-    a.add_reg(3, 26, 4, lsl=3)
-    a.ldp_q(23, 24, 3, 0)     # dpm[i..i+1], dpm[i+2..i+3]
-    a.add_reg(3, 27, 4, lsl=3)
-    a.add_imm(3, 3, 8)
-    a.ldp_q(25, 26, 3, 0)     # dpd[i+1..i+2], dpd[i+3..i+4]
+    # Load dpu[i-1..i+2], dpm[i..i+3], dpd[i+1..i+4] via 3 post-index LDPs!
+    a.ldp_q(21, 22, 2, 32, "post")     # dpu[i-1..i], dpu[i+1..i+2]
+    a.ldp_q(23, 24, 6, 32, "post")     # dpm[i..i+1], dpm[i+2..i+3]
+    a.ldp_q(25, 26, 7, 32, "post")     # dpd[i+1..i+2], dpd[i+3..i+4]
 
     # Lane 0 (nodes i, i+1):
     a.fmul_2d(4, 16, 21)      # Q[i-1..i] * dpu[i-1..i]
@@ -2044,21 +2384,20 @@ def emit_solve_tree_batch(a: Asm, c: Consts) -> None:
     a.fmul_2d(5, 5, 31)       # * dfa
 
     a.stp_q(4, 5, 1, 32, "post")
-    a.fadd_2d(27, 27, 4)
-    a.fadd_2d(27, 27, 5)
-    a.add_reg(3, 12, 4, lsl=3)
-    a.ldp_q(6, 7, 3, 0)       # df_j[i..i+3]
+    a.fadd_2d(3, 4, 5)
+    a.fadd_2d(27, 27, 3)
+    a.ldp_q(6, 7, 16, 32, "post")      # df_j[i..i+3]
     a.fmla_2d(28, 4, 6)
-    a.fmla_2d(28, 5, 7)
+    a.fmla_2d(14, 5, 7)
 
     a.mov_16b(16, 18)         # carry [Q[i+3], Q[i+4]] -> next [Q[i'-1], Q[i']]!
     a.add_imm(0, 0, 32)
-    a.add_imm(2, 2, 32)
     a.add_imm(4, 4, 4)
     a.b("_st_s2_vec4")
 
-    # Horizontal-reduce vzsum (v27) and vsm_next (v28) BEFORE scalar tail (scalar fadd zeroes lane 1!)
+    # Horizontal-reduce vzsum (v27) and vsm_next (v28 + v14) BEFORE scalar tail
     a.label("_st_s2_vec2")
+    a.fadd_2d(28, 28, 14)
     a.faddp_d(27, 27)
     a.faddp_d(28, 28)
     a.label("_st_s2_sc_loop")
@@ -2237,10 +2576,13 @@ def emit_solve_tree_batch(a: Asm, c: Consts) -> None:
     a.cmp_reg(3, 15)
     a.b_cond("gt", "_st_s3_vec2")
 
-    # Prime sliding window carry registers:
+    # Prime sliding window carry registers + running dpu/dpm/dpd pointers:
     # v0 = [Vcur[idx-1], Vcur[idx]], v8 = [Bcur[idx-1], Bcur[idx]]
     a.ldr_q(0, 0, 0)
     a.ldr_q(8, 1, 0)
+    a.add_reg(14, 25, 5, lsl=3)  # x14 = &dpu[idx]
+    a.add_reg(16, 26, 5, lsl=3)  # x16 = &dpm[idx]
+    a.add_reg(17, 27, 5, lsl=3)  # x17 = &dpd[idx]
 
     a.label("_st_s3_vec8")
     # Load 4 non-overlapping Q vectors of Vcur (8 doubles: idx+1 .. idx+8) via 2 LDPs!
@@ -2252,10 +2594,10 @@ def emit_solve_tree_batch(a: Asm, c: Consts) -> None:
     a.ext_16b(7, 2, 3, 8)     # [V[i+4], V[i+5]]
     a.ext_16b(16, 3, 4, 8)    # [V[i+6], V[i+7]]
 
-    # Load dpu[i..i+7] (2 LDPs) and start V accumulators in v17..v20!
-    a.add_reg(3, 25, 5, lsl=3)
-    a.ldp_q(21, 22, 3, 0)     # dpu[i..i+3]
-    a.ldp_q(23, 24, 3, 32)    # dpu[i+4..i+7]
+    # Load dpu[i..i+7] (2 parallel offset LDPs, zero pointer-update chain!) and start V accumulators
+    a.ldp_q(21, 22, 14, 0)    # dpu[i..i+3]
+    a.ldp_q(23, 24, 14, 32)   # dpu[i+4..i+7]
+    a.add_imm(14, 14, 64)
     a.fmul_2d(17, 1, 21)      # V0 = dpu0 * V_up0
     a.fmul_2d(18, 2, 22)      # V1 = dpu1 * V_up1
     a.fmul_2d(19, 3, 23)      # V2 = dpu2 * V_up2
@@ -2270,9 +2612,9 @@ def emit_solve_tree_batch(a: Asm, c: Consts) -> None:
     a.fmul_2d(28, 12, 24)     # B3 = dpu3 * B_up3
 
     # Load dpm[i..i+7] into v21..v24 and FMA into BOTH V and B!
-    a.add_reg(3, 26, 5, lsl=3)
-    a.ldp_q(21, 22, 3, 0)
-    a.ldp_q(23, 24, 3, 32)
+    a.ldp_q(21, 22, 16, 0)
+    a.ldp_q(23, 24, 16, 32)
+    a.add_imm(16, 16, 64)
     a.fmla_2d(17, 5, 21)
     a.fmla_2d(18, 6, 22)
     a.fmla_2d(19, 7, 23)
@@ -2288,9 +2630,9 @@ def emit_solve_tree_batch(a: Asm, c: Consts) -> None:
     a.fmla_2d(28, 16, 24)
 
     # Load dpd[i..i+7] into v21..v24 and FMA into BOTH V and B!
-    a.add_reg(3, 27, 5, lsl=3)
-    a.ldp_q(21, 22, 3, 0)
-    a.ldp_q(23, 24, 3, 32)
+    a.ldp_q(21, 22, 17, 0)
+    a.ldp_q(23, 24, 17, 32)
+    a.add_imm(17, 17, 64)
     a.fmla_2d(17, 0, 21)
     a.fmla_2d(18, 1, 22)
     a.fmla_2d(19, 2, 23)
@@ -2300,20 +2642,22 @@ def emit_solve_tree_batch(a: Asm, c: Consts) -> None:
     a.fmla_2d(27, 10, 23)
     a.fmla_2d(28, 11, 24)
 
-    # Scale by dfa (v31) and store 8 Vnew + 8 Bnew via 4 post-index STPs!
+    # Scale by dfa (v31) and store 8 Vnew + 8 Bnew via parallel offset STPs!
     a.fmul_2d(17, 17, 31)
     a.fmul_2d(18, 18, 31)
     a.fmul_2d(19, 19, 31)
     a.fmul_2d(20, 20, 31)
-    a.stp_q(17, 18, 2, 32, "post")
-    a.stp_q(19, 20, 2, 32, "post")
+    a.stp_q(17, 18, 2, 0)
+    a.stp_q(19, 20, 2, 32)
+    a.add_imm(2, 2, 64)
 
     a.fmul_2d(25, 25, 31)
     a.fmul_2d(26, 26, 31)
     a.fmul_2d(27, 27, 31)
     a.fmul_2d(28, 28, 31)
-    a.stp_q(25, 26, 4, 32, "post")
-    a.stp_q(27, 28, 4, 32, "post")
+    a.stp_q(25, 26, 4, 0)
+    a.stp_q(27, 28, 4, 32)
+    a.add_imm(4, 4, 64)
 
     # Carry v4 -> v0, v12 -> v8 for next 8-node window!
     a.mov_16b(0, 4)
@@ -2444,7 +2788,7 @@ def emit_solve_tree_batch(a: Asm, c: Consts) -> None:
     a.mov_reg(5, 6)           # idx = lo
     a.cbnz(15, "_st_s3_ex_rec")
 
-    # Payer exercise: intr = 1.0 - Bnew[idx], record FIRST crossing
+    # Payer exercise: intr = 1.0 - Bnew[idx], record FIRST crossing & surplus d_curr = intr - V_cont
     a.label("_st_s3_ex_pay")
     a.ldr_d_reg(2, 12, 5)     # Bnew[idx]
     a.fsub_d(2, 1, 2)         # intr
@@ -2456,13 +2800,14 @@ def emit_solve_tree_batch(a: Asm, c: Consts) -> None:
     a.b("_st_s3_ex_pay_n")
     a.label("_st_s3_ex_pay_set")
     a.mov_reg(4, 5)
+    a.fsub_d(16, 2, 3)        # d_curr = intr - V_cont > 0
     a.label("_st_s3_ex_pay_n")
     a.add_imm(5, 5, 1)
     a.cmp_reg(5, 7)
     a.b_cond("ls", "_st_s3_ex_pay")
     a.b("_st_s3_ex_rec_bd")
 
-    # Receiver exercise: intr = Bnew[idx] - 1.0, record LAST crossing
+    # Receiver exercise: intr = Bnew[idx] - 1.0, record LAST crossing & surplus d_curr = intr - V_cont
     a.label("_st_s3_ex_rec")
     a.ldr_d_reg(2, 12, 5)
     a.fsub_d(2, 2, 1)
@@ -2471,6 +2816,7 @@ def emit_solve_tree_batch(a: Asm, c: Consts) -> None:
     a.b_cond("le", "_st_s3_ex_rec_n")
     a.str_d_reg(2, 9, 5)
     a.mov_reg(4, 5)
+    a.fsub_d(16, 2, 3)        # d_curr = intr - V_cont > 0
     a.label("_st_s3_ex_rec_n")
     a.add_imm(5, 5, 1)
     a.cmp_reg(5, 7)
@@ -2480,16 +2826,57 @@ def emit_solve_tree_batch(a: Asm, c: Consts) -> None:
     a.ldr_x(3, SP, 88)        # ex_recorded
     a.cmp_imm(3, 16)
     a.b_cond("hs", "_st_s3_cpn_chk")
-    # Compute r_star = (cross_idx >= 0) ? (-ln(dfa)/dt + (cross_idx - jmax)*dR) : 0.0
+    # Sub-grid linearly interpolated early-exercise boundary r*(t_m) between exercising & continuing nodes
     a.tbnz(4, 63, "_st_s3_ex_zero")
+    a.str_d(16, SP, 120)      # preserve d_curr across _ln_2d
     a.fmov_d(0, 31)
     a.dup_2d_lane(0, 0, 0)
     a.bl("_ln_2d")
     a.fneg_d(0, 0)
     a.ldr_d(1, SP, 96)        # dt
-    a.fdiv_d(0, 0, 1)         # alpha_m
+    a.fdiv_d(0, 0, 1)         # d0 = alpha_m
+    a.ldr_d(4, SP, 120)       # d4 = d_curr > 0
+    emit_ld_const_d(a, 1, c.one)
+    a.ldr_x(15, SP, 48)       # is_rec
+    a.cbnz(15, "_st_s3_ex_interp_rec")
+
+    # Payer: crossing between cross_idx - 1 (continue) and cross_idx (exercise)
+    a.cmp_reg(4, 6)
+    a.b_cond("le", "_st_s3_ex_no_interp")
+    a.sub_imm(5, 4, 1)
+    a.ldr_d_reg(5, 12, 5)     # Bnew[cross_idx - 1]
+    a.fsub_d(5, 1, 5)         # intr_prev = 1 - Bnew
+    a.ldr_d_reg(6, 9, 5)      # V_cont_prev = Vnew[cross_idx - 1]
+    a.fsub_d(5, 5, 6)         # d_prev <= 0
+    a.fsub_d(6, 4, 5)         # denom = d_curr - d_prev > 0
+    a.fneg_d(7, 5)            # -d_prev >= 0
+    a.fdiv_d(7, 7, 6)         # frac in [0, 1)
+    a.sub_reg(5, 5, 23)       # (cross_idx - 1) - jmax
+    a.scvtf_d_x(2, 5)
+    a.fadd_d(2, 2, 7)         # j_star
+    a.b("_st_s3_ex_calc_r")
+
+    # Receiver: crossing between cross_idx (exercise) and cross_idx + 1 (continue)
+    a.label("_st_s3_ex_interp_rec")
+    a.cmp_reg(4, 7)
+    a.b_cond("ge", "_st_s3_ex_no_interp")
+    a.add_imm(5, 4, 1)
+    a.ldr_d_reg(5, 12, 5)     # Bnew[cross_idx + 1]
+    a.fsub_d(5, 5, 1)         # intr_next = Bnew - 1
+    a.ldr_d_reg(6, 9, 5)      # V_cont_next = Vnew[cross_idx + 1]
+    a.fsub_d(5, 5, 6)         # d_next <= 0
+    a.fsub_d(6, 4, 5)         # denom = d_curr - d_next > 0
+    a.fdiv_d(7, 4, 6)         # frac = d_curr / denom in (0, 1]
     a.sub_reg(5, 4, 23)       # cross_idx - jmax
     a.scvtf_d_x(2, 5)
+    a.fadd_d(2, 2, 7)         # j_star
+    a.b("_st_s3_ex_calc_r")
+
+    a.label("_st_s3_ex_no_interp")
+    a.sub_reg(5, 4, 23)       # cross_idx - jmax
+    a.scvtf_d_x(2, 5)
+
+    a.label("_st_s3_ex_calc_r")
     a.ldr_d(3, SP, 104)       # dR
     a.fmadd_d(0, 2, 3, 0)
     a.b("_st_s3_ex_store")
@@ -2944,6 +3331,7 @@ def emit_entry(a: Asm, c: Consts) -> None:
     a.ldr_x(4, SP, 376)
     emit_add_large(a, 4, 4, WK_OFF_ANALYTIC_SCRATCH)
     a.bl("_solve_analytic")
+    a.cbnz(0, "_exit_code_x0")
 
     a.add_imm(0, 19, 64)
     a.movz(5, 24, 0)
@@ -2968,6 +3356,7 @@ def emit_entry(a: Asm, c: Consts) -> None:
     a.ldr_x(4, SP, 376)
     emit_add_large(a, 4, 4, WK_OFF_ANALYTIC_SCRATCH)
     a.bl("_solve_analytic")
+    a.cbnz(0, "_exit_code_x0")
     a.b("_rep_next")
 
     a.label("_run_tree")
@@ -3137,6 +3526,8 @@ def emit_entry(a: Asm, c: Consts) -> None:
     a.ldr_x(0, SP, 336)
     a.movz(16, SYS_CLOSE, 0)
     a.svc()
+    a.b_cond("cs", "_exit_read_in")
+    a.cbnz(0, "_exit_read_in")
 
     a.movz(0, HW_OK, 0)
     a.movz(16, SYS_EXIT, 0)
@@ -3197,7 +3588,7 @@ def build() -> dict[str, int]:
     out_path = ROOT / "dist" / "hullwhite_arm64"
     stats = a.link_and_emit_macho(out_path)
 
-    # Audit disassembly right after build
+    # Audit disassembly right after build (including operand-aware sp / xzr / wzr hygiene)
     dis = subprocess.run(
         ["objdump", "-d", str(out_path)], capture_output=True, text=True, check=True
     ).stdout
@@ -3205,10 +3596,40 @@ def build() -> dict[str, int]:
     neon_count = sum(1 for ln in lines if (".2d" in ln or ".16b" in ln))
     bad_udf = [ln for ln in lines if "\tudf" in ln or "<unknown>" in ln]
     bad_x18 = [ln for ln in lines if re.search(r"\b[xw]18\b", ln)]
+    bad_r31: list[str] = []
+    insn_re = re.compile(r"^[0-9a-f]+:\s+[0-9a-f]{8}\s+(\S+)\s*(.*)$")
+    sp_base_ops = {"ldr", "str", "ldp", "stp", "ldur", "stur", "ldrb", "strb"}
+    sp_arith_ops = {"add", "sub", "mov"}
+    zr_store_ops = {"str", "stp", "stur", "strb"}
+    for ln in lines:
+        m = insn_re.match(ln.strip())
+        if not m:
+            continue
+        op, operands = m.group(1).lower(), m.group(2).lower()
+        if re.search(r"\bsp\b", operands):
+            if op in sp_arith_ops:
+                continue
+            # For loads/stores, sp is valid ONLY as memory base operand [sp...], never as data reg
+            if op in sp_base_ops and "[sp" in operands:
+                pre_bracket = operands.split("[", 1)[0]
+                if not re.search(r"\bsp\b", pre_bracket):
+                    continue
+            bad_r31.append(ln)
+        if re.search(r"\b[xw]zr\b", operands):
+            if "[xzr" in operands or "[wzr" in operands:
+                bad_r31.append(ln)
+            elif op in zr_store_ops:
+                pre_bracket = operands.split("[", 1)[0]
+                if not re.search(r"\b[xw]zr\b", pre_bracket):
+                    bad_r31.append(ln)
+            elif op not in {"madd", "msub", "cmp", "cmn", "tst", "mov", "csel", "orr"}:
+                bad_r31.append(ln)
     if bad_udf:
         raise RuntimeError(f"Invalid instruction in disassembly: {bad_udf[:5]}")
     if bad_x18:
         raise RuntimeError(f"Forbidden x18 register in disassembly: {bad_x18[:5]}")
+    if bad_r31:
+        raise RuntimeError(f"Invalid SP/XZR/WZR operand usage: {bad_r31[:5]}")
     if stats["file_bytes"] > 65536:
         raise RuntimeError(f"Binary too large: {stats['file_bytes']} > 65536 B")
 

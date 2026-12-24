@@ -18,7 +18,7 @@ static int validate_analytic_tasks(const uint8_t *base, uint32_t n_tasks, uint32
         const uint8_t *p = base + (size_t)t * stride;
         const double *hdr_d = (const double *)p;
         if (!hw_check_f64_array_finite(hdr_d, 6)) return HW_ERR_NONFIN_IN;
-        double a = hdr_d[0], sigma = hdr_d[1], T0 = hdr_d[2], P0 = hdr_d[3];
+        double a = hdr_d[0], sigma = hdr_d[1], T0 = hdr_d[2], P0 = hdr_d[3], K = hdr_d[4];
         uint32_t kind, n_legs;
         memcpy(&kind, p + 48, 4);
         memcpy(&n_legs, p + 52, 4);
@@ -39,9 +39,12 @@ static int validate_analytic_tasks(const uint8_t *base, uint32_t n_tasks, uint32
             if (!(T_pay[k] > prev_T)) return HW_ERR_DOMAIN_DF;
             if (!(P_pay[k] > 0.0 && P_pay[k] <= 2.0)) return HW_ERR_DOMAIN_DF;
             if (!(tau_pay[k] > 0.0)) return HW_ERR_DOMAIN_DF;
+            if ((kind == 4u || kind == 5u) && !(1.0 + K * tau_pay[k] > 0.0)) {
+                return HW_ERR_DOMAIN_DF;
+            }
             prev_T = T_pay[k];
         }
-        if ((kind == 0u || kind == 1u) && !(hdr_d[4] > 0.0)) return HW_ERR_DOMAIN_DF;
+        if ((kind == 0u || kind == 1u) && !(K > 0.0)) return HW_ERR_DOMAIN_DF;
     }
     return HW_OK;
 }
@@ -61,9 +64,20 @@ static int validate_tree_tasks(const uint8_t *base, uint32_t n_tasks, uint32_t m
         if (!(a > 0.0)) return HW_ERR_DOMAIN_A;
         if (!(sigma > 0.0)) return HW_ERR_DOMAIN_SIG;
         if (!(dt > 0.0)) return HW_ERR_DOMAIN_DF;
-        if (N < 2u || N > max_steps || is_rec > 1u || n_ex < 1u) return HW_ERR_TREE_DOM;
+        if (N < 2u || N > max_steps || is_rec > 1u || n_ex < 1u || n_ex > 16u) {
+            return HW_ERR_TREE_DOM;
+        }
         const double *P_M = (const double *)(p + 64u);
         const double *cpn = P_M + d_stride;
+        const uint8_t *ex_mask = (const uint8_t *)(cpn + d_stride);
+        if (ex_mask[N] != 0u) return HW_ERR_TREE_DOM;
+        uint32_t valid_ex = 0u;
+        for (uint32_t m = 0; m < N; m++) {
+            if (ex_mask[m] > 1u) return HW_ERR_TREE_DOM;
+            valid_ex += (uint32_t)ex_mask[m];
+        }
+        if (valid_ex != n_ex) return HW_ERR_TREE_DOM;
+
         if (!hw_check_f64_array_finite(P_M, (size_t)N + 1u) ||
             !hw_check_f64_array_finite(cpn, (size_t)N + 1u)) {
             return HW_ERR_NONFIN_IN;
@@ -101,7 +115,7 @@ static int validate_tree_tasks(const uint8_t *base, uint32_t n_tasks, uint32_t m
     return HW_OK;
 }
 
-static void solve_analytic_batch(const uint8_t *base, uint32_t n_tasks, uint32_t k_max, HWAnalyticOut *out) {
+static int solve_analytic_batch(const uint8_t *base, uint32_t n_tasks, uint32_t k_max, HWAnalyticOut *out) {
     size_t stride = hw_analytic_task_stride(k_max);
     double B[HW_MAX_COUPONS];
     double Atil[HW_MAX_COUPONS];
@@ -125,14 +139,20 @@ static void solve_analytic_batch(const uint8_t *base, uint32_t n_tasks, uint32_t
         double sig_sqrt = sigma * sqrt(one_m_e2aT0 * 0.5 * inv_a);
         double var_fac = 0.25 * sigma * sigma * inv_a * one_m_e2aT0;
 
-        /* Exact affine ZCB fit check at t=0: P(0, T_last; r0) vs P^M(0, T_last) */
+        /* Non-circular affine bond consistency check via 20-point Gauss-Hermite quadrature:
+         * P_quad(0, T_last) = P0 * E^{Q^{T0}}[Atil(T0, T_last) * exp(-B(T0, T_last) * x_{T0})] */
         double T_last = T_pay[n_legs - 1u];
         double P_last = P_pay[n_legs - 1u];
-        double B0 = (1.0 - exp(-a * T_last)) * inv_a;
-        double r0 = -log(P0) / T0;
-        double lnA0 = log(P_last) + B0 * r0;
-        double P_aff = exp(lnA0 - B0 * r0);
-        double zcb_err = fabs(P_aff - P_last);
+        double B_last = (1.0 - exp(-a * (T_last - T0))) * inv_a;
+        double s_last = B_last * sig_sqrt;
+        double Atil_last = (P_last / P0) * exp(-0.5 * s_last * s_last);
+        double gh_sum = 0.0;
+        for (int q = 0; q < 10; q++) {
+            double ep = exp(s_last * HW_GH20_Z[q]);
+            gh_sum += HW_GH20_W[q] * (ep + 1.0 / ep);
+        }
+        double P_quad = P0 * Atil_last * gh_sum;
+        double zcb_err = fabs(P_quad - P_last);
 
         if (kind == 0u || kind == 1u) {
             /* Exact Zero-Coupon Bond Call (0) or Put (1) */
@@ -161,8 +181,13 @@ static void solve_analytic_batch(const uint8_t *base, uint32_t n_tasks, uint32_t
                 sigp[k] = sig_sqrt * bk;
                 ann += tau_pay[k] * P_pay[k];
             }
+
+            /* Safeguarded bracketed Newton-Bisection (max 64 iters, |res| <= 1e-11) */
             double x_star = 0.0;
-            for (int it = 0; it < 12; it++) {
+            double x_lo = 0.0, x_hi = 0.0;
+            int has_lo = 0, has_hi = 0;
+            int converged = 0;
+            for (int it = 0; it < 64; it++) {
                 double f = 0.0, df = 0.0;
                 for (uint32_t k = 0; k < n_legs; k++) {
                     double term = c_leg[k] * Atil[k] * exp(-B[k] * x_star);
@@ -170,10 +195,80 @@ static void solve_analytic_batch(const uint8_t *base, uint32_t n_tasks, uint32_t
                     df -= B[k] * term;
                 }
                 double diff = f - 1.0;
-                double step = diff / df;
-                x_star -= step;
-                if (fabs(step) < 1e-14) break;
+                int diff_fin = hw_is_finite_f64(diff);
+                if (diff_fin && fabs(diff) <= 1e-15) {
+                    converged = 1;
+                    break;
+                }
+                if (diff > 0.0) {
+                    if (!has_lo || x_star > x_lo) {
+                        x_lo = x_star;
+                        has_lo = 1;
+                    }
+                } else if (diff < 0.0) {
+                    if (!has_hi || x_star < x_hi) {
+                        x_hi = x_star;
+                        has_hi = 1;
+                    }
+                } else {
+                    /* diff is NaN (overflow * 0 coupon) */
+                    if (has_hi && !has_lo && x_star < x_hi) {
+                        x_lo = x_star;
+                        has_lo = 1;
+                    }
+                    if (has_lo && has_hi) {
+                        x_star = 0.5 * (x_lo + x_hi);
+                        continue;
+                    }
+                    return HW_ERR_CONVERGENCE;
+                }
+
+                int use_newton = 0;
+                double x_next = x_star;
+                if (diff_fin && hw_is_finite_f64(df) && df != 0.0) {
+                    double step = diff / df;
+                    if (hw_is_finite_f64(step)) {
+                        if (fabs(step) < 1e-14 && fabs(diff) <= 1e-11) {
+                            x_star -= step;
+                            converged = 1;
+                            break;
+                        }
+                        if (!(has_lo && has_hi)) {
+                            if (step > 0.5) step = 0.5;
+                            if (step < -0.5) step = -0.5;
+                        }
+                        x_next = x_star - step;
+                        if (has_lo && has_hi) {
+                            if (x_next > x_lo && x_next < x_hi) use_newton = 1;
+                        } else if (has_lo) {
+                            if (x_next > x_lo) use_newton = 1;
+                        } else {
+                            if (x_next < x_hi) use_newton = 1;
+                        }
+                    }
+                }
+
+                if (use_newton) {
+                    x_star = x_next;
+                } else if (has_lo && has_hi) {
+                    x_star = 0.5 * (x_lo + x_hi);
+                } else if (has_lo) {
+                    x_star = x_lo + 0.5;
+                } else {
+                    x_star = x_hi - 0.5;
+                }
             }
+            if (!converged) {
+                double f = 0.0;
+                for (uint32_t k = 0; k < n_legs; k++) {
+                    f += c_leg[k] * Atil[k] * exp(-B[k] * x_star);
+                }
+                double final_res = f - 1.0;
+                if (!(hw_is_finite_f64(x_star) && hw_is_finite_f64(final_res) && fabs(final_res) <= 1e-11)) {
+                    return HW_ERR_CONVERGENCE;
+                }
+            }
+
             double total = 0.0;
             for (uint32_t k = 0; k < n_legs; k++) {
                 double Xk = Atil[k] * exp(-B[k] * x_star);
@@ -222,6 +317,7 @@ static void solve_analytic_batch(const uint8_t *base, uint32_t n_tasks, uint32_t
             out[t].zcb_fit_err = zcb_err;
         }
     }
+    return HW_OK;
 }
 
 typedef struct {
@@ -379,26 +475,47 @@ static void solve_tree_batch(
 
             if (ex_mask[m]) {
                 int cross_idx = -1;
+                double d_curr = 0.0;
                 if (is_rec == 0u) {
                     for (int idx = lo; idx <= hi; idx++) {
                         double intr = 1.0 - Bnew[idx];
-                        if (intr > Vnew[idx]) {
-                            if (cross_idx < 0) cross_idx = idx;
+                        double vcont = Vnew[idx];
+                        if (intr > vcont) {
+                            if (cross_idx < 0) {
+                                cross_idx = idx;
+                                d_curr = intr - vcont;
+                            }
                             Vnew[idx] = intr;
                         }
                     }
                 } else {
                     for (int idx = lo; idx <= hi; idx++) {
                         double intr = Bnew[idx] - 1.0;
-                        if (intr > Vnew[idx]) {
+                        double vcont = Vnew[idx];
+                        if (intr > vcont) {
                             cross_idx = idx;
+                            d_curr = intr - vcont;
                             Vnew[idx] = intr;
                         }
                     }
                 }
                 if (ex_recorded < 16) {
-                    double alpha_m = -log(dfa) / dt;
-                    ex_bounds_rev[ex_recorded++] = (cross_idx >= 0) ? (alpha_m + (double)(cross_idx - jmax) * dR) : 0.0;
+                    double r_star = 0.0;
+                    if (cross_idx >= 0) {
+                        double alpha_m = -log(dfa) / dt;
+                        double j_star = (double)(cross_idx - jmax);
+                        if (is_rec == 0u && cross_idx > lo) {
+                            double d_prev = (1.0 - Bnew[cross_idx - 1]) - Vnew[cross_idx - 1];
+                            double frac = (-d_prev) / (d_curr - d_prev);
+                            j_star = (double)(cross_idx - 1 - jmax) + frac;
+                        } else if (is_rec == 1u && cross_idx < hi) {
+                            double d_next = (Bnew[cross_idx + 1] - 1.0) - Vnew[cross_idx + 1];
+                            double frac = d_curr / (d_curr - d_next);
+                            j_star = (double)(cross_idx - jmax) + frac;
+                        }
+                        r_star = alpha_m + j_star * dR;
+                    }
+                    ex_bounds_rev[ex_recorded++] = r_star;
                 }
             }
 
@@ -512,11 +629,12 @@ int main(int argc, char **argv) {
         }
     }
 
-    /* Pre-touch output buffer & workspace pages before CNTVCT_EL0 timing */
-    memset(out_buf, 0, out_total);
-    if (wk) memset(wk, 0, sizeof(HWTreeWork));
+    /* Matched 4 KiB page-stride pre-touch before CNTVCT_EL0 timing */
+    hw_pretouch_pages(out_buf, out_total);
+    if (wk) hw_pretouch_pages((uint8_t *)wk, sizeof(HWTreeWork));
 
     uint64_t t0 = hw_read_cntvct();
+    int solve_rc = HW_OK;
     for (uint32_t r = 0; r < hdr.reps; r++) {
         if (hdr.mode == HW_MODE_PROBE) {
             const double *x = (const double *)payload;
@@ -528,17 +646,27 @@ int main(int argc, char **argv) {
                 else y[i] = hw_phi(x[i]);
             }
         } else if (hdr.mode == HW_MODE_ANALYTIC) {
-            solve_analytic_batch(payload, hdr.n_analytic, hdr.max_coupons, (HWAnalyticOut *)(out_buf + 64u));
+            solve_rc = solve_analytic_batch(payload, hdr.n_analytic, hdr.max_coupons, (HWAnalyticOut *)(out_buf + 64u));
+            if (solve_rc != HW_OK) break;
         } else if (hdr.mode == HW_MODE_TREE) {
             solve_tree_batch(payload, hdr.n_trees, hdr.max_steps, wk, (HWTreeOut *)(out_buf + 64u));
         } else {
             size_t a_in_bytes = (size_t)hdr.n_analytic * hw_analytic_task_stride(hdr.max_coupons);
             size_t a_out_bytes = (size_t)hdr.n_analytic * sizeof(HWAnalyticOut);
-            solve_analytic_batch(payload, hdr.n_analytic, hdr.max_coupons, (HWAnalyticOut *)(out_buf + 64u));
+            solve_rc = solve_analytic_batch(payload, hdr.n_analytic, hdr.max_coupons, (HWAnalyticOut *)(out_buf + 64u));
+            if (solve_rc != HW_OK) break;
             solve_tree_batch(payload + a_in_bytes, hdr.n_trees, hdr.max_steps, wk, (HWTreeOut *)(out_buf + 64u + a_out_bytes));
         }
     }
     uint64_t t1 = hw_read_cntvct();
+
+    if (solve_rc != HW_OK) {
+        if (wk) munmap(wk, sizeof(HWTreeWork));
+        munmap(out_buf, out_total);
+        munmap(in_buf, in_size);
+        close(in_fd);
+        return solve_rc;
+    }
 
     /* Post-compute output finiteness guard */
     if (!hw_check_f64_array_finite((const double *)(out_buf + 64u), (size_t)(out_payload_bytes / sizeof(double)))) {
@@ -600,6 +728,7 @@ int main(int argc, char **argv) {
     if (wk) munmap(wk, sizeof(HWTreeWork));
     munmap(out_buf, out_total);
     munmap(in_buf, in_size);
-    close(in_fd);
-    return (close_rc == 0) ? HW_OK : HW_ERR_OUTPUT_IO;
+    int in_close_rc = close(in_fd);
+    if (close_rc != 0) return HW_ERR_OUTPUT_IO;
+    return (in_close_rc == 0) ? HW_OK : HW_ERR_READ_IN;
 }

@@ -71,7 +71,7 @@ class GSWCurve:
         taus = [pay_times[0] - t_start] + [
             pay_times[i] - pay_times[i - 1] for i in range(1, len(pay_times))
         ]
-        ann = sum(tau * self.discount(t, bump_dec) for tau, t in zip(taus, pay_times, strict=True))
+        ann = sum(tau * self.discount(t, bump_dec) for tau, t in zip(taus, pay_times))
         return (p0 - pn) / ann
 
 

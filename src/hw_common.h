@@ -41,6 +41,7 @@
 #define HW_ERR_ALIAS      12
 #define HW_ERR_OUTPUT_IO  13
 #define HW_ERR_NONFIN_OUT 14
+#define HW_ERR_CONVERGENCE 15
 
 typedef struct {
     uint32_t magic;
@@ -135,6 +136,41 @@ static inline int hw_check_f64_array_finite(const double *arr, size_t n) {
     }
     return 1;
 }
+
+/* Matched 4 KiB page-stride pre-touch (identical across ARM64, Scalar-C, NEON-C) */
+static inline void hw_pretouch_pages(uint8_t *buf, size_t bytes) {
+    volatile uint64_t *p = (volatile uint64_t *)buf;
+    for (size_t off = 0; off < bytes; off += 4096u) {
+        p[off / sizeof(uint64_t)] = 0ull;
+    }
+}
+
+/* 20-point Gauss-Hermite positive nodes & normalized weights for N(0, 1) */
+static const double HW_GH20_Z[10] = {
+    0.34696415708135597,
+    1.0429453488027509,
+    1.7452473208141268,
+    2.4586636111723679,
+    3.1890148165533896,
+    3.9439673506573163,
+    4.7345813340460552,
+    5.5787388058932015,
+    6.5105901570136542,
+    7.6190485416797582,
+};
+
+static const double HW_GH20_W[10] = {
+    0.26079306344955477,
+    0.16173933398400003,
+    0.061506372063976959,
+    0.013997837447100996,
+    0.0018301031310804924,
+    0.00012882627996192942,
+    4.4021210902308646e-06,
+    6.127490259982928e-08,
+    2.4820623623151797e-10,
+    1.2578006724379264e-13,
+};
 
 static inline int hw_read_all(int fd, uint8_t *buf, size_t len) {
     size_t done = 0;

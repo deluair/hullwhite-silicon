@@ -96,7 +96,7 @@ def build_header(emp: dict) -> None:
     ax_in = fig.add_axes([0.055, 0.13, 0.42, 0.34], facecolor="#111C38")
     ts = np.linspace(0.5, 30.0, 120)
     palette = ["#38BDF8", "#F59E0B", "#34D399"]
-    for rg, col in zip(regimes, palette, strict=True):
+    for rg, col in zip(regimes, palette):
         ys = [rg.zero_yield(float(t)) * 100.0 for t in ts]
         ax_in.plot(ts, ys, color=col, lw=2.0, label=f"{rg.date} ({rg.label.split(' ', 1)[1]})")
     ax_in.set_xlabel("Maturity (Years)", color="#94A3B8", fontsize=8.5)
@@ -219,7 +219,7 @@ def build_4panel_figure(emp: dict, bench: dict) -> None:
     ax.text(
         10.2,
         7.35,
-        "Dashed curves: Bermudan 10NC1 Payer\nexercise boundary r*(t) at a=0.05, σ=100bp",
+        "Dashed curves: Interpolated Bermudan 10NC1\nPayer boundary r*(t) (a=0.05, σ=100bp)",
         fontsize=8.0,
         color="#334155",
         bbox={"boxstyle": "round,pad=0.35", "facecolor": "#F8FAFC", "edgecolor": "#CBD5E1"},
@@ -234,7 +234,7 @@ def build_4panel_figure(emp: dict, bench: dict) -> None:
     ref_line = errs[0] * (ns[0] / ns)
     ax.loglog(ns, ref_line, color="#94A3B8", lw=1.5, ls="--", label=r"$O(1/N)$ reference slope")
     offsets = [(6, 6), (-18, 9), (7, 5), (0, -14), (-14, -15), (6, 7)]
-    for (n_v, e_v), (dx_o, dy_o) in zip(zip(ns, errs, strict=True), offsets, strict=True):
+    for (n_v, e_v), (dx_o, dy_o) in zip(zip(ns, errs), offsets):
         ax.annotate(
             f"{e_v:.3f} bp",
             (n_v, e_v),
@@ -277,7 +277,7 @@ def build_4panel_figure(emp: dict, bench: dict) -> None:
 
     ax.bar(x, max_eu, width=0.58, color="#3B82F6", label="Max Co-Terminal European (Jamshidian)")
     ax.bar(x, prem, width=0.58, bottom=max_eu, color="#F59E0B", label="Bermudan Early-Exercise Premium")
-    for xi, eu, pr, r in zip(x, max_eu, prem, rows_all, strict=True):
+    for xi, eu, pr, r in zip(x, max_eu, prem, rows_all):
         ax.text(
             xi,
             eu + pr + 12,
@@ -313,9 +313,10 @@ def build_4panel_figure(emp: dict, bench: dict) -> None:
     t_simd = [bench["workloads"][k]["timings"]["c_simd"]["median_ms"] for k in wk_keys]
     t_arm = [bench["workloads"][k]["timings"]["arm64"]["median_ms"] for k in wk_keys]
 
+    arm_kb = bench["binaries"]["hullwhite_arm64"]["bytes"] / 1024.0
     ax.bar(w_x - width, t_c, width * 0.92, color="#94A3B8", label="hullwhite_c (-O3 scalar)")
-    ax.bar(w_x, t_simd, width * 0.92, color="#38BDF8", label="hullwhite_c_simd (-O3 NEON-C)")
-    ax.bar(w_x + width, t_arm, width * 0.92, color="#0F766E", label="hullwhite_arm64 (16.7 KB raw ARM64+NEON)")
+    ax.bar(w_x, t_simd, width * 0.92, color="#38BDF8", label="hullwhite_c_simd (-O3 matched NEON-C)")
+    ax.bar(w_x + width, t_arm, width * 0.92, color="#0F766E", label=f"hullwhite_arm64 ({arm_kb:.1f} KB raw ARM64+NEON)")
 
     for i, k in enumerate(wk_keys):
         w = bench["workloads"][k]

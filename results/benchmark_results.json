@@ -1,28 +1,28 @@
 {
   "schema": "hullwhite-silicon-benchmark-v1",
-  "generated_utc": "2026-12-24T15:53:06Z",
+  "generated_utc": "2026-12-24T16:37:57Z",
   "hardware": {
-    "cpu": "Apple M5 Max",
+    "cpu": "Apple M4",
     "arch": "arm64",
     "os": "Darwin 27.3.0",
     "timer": "CNTVCT_EL0 / CNTFRQ_EL0"
   },
   "binaries": {
     "hullwhite_arm64": {
-      "bytes": 16704,
-      "sha256": "d3dd922c521e5b305b926c11c1ea30eb2e10eb6a800cfd8583759b3c237b3f4a",
-      "instructions": 2611,
-      "neon_instructions": 527
+      "bytes": 33120,
+      "sha256": "2ba464ec91a86ed5cc1ab6e999fdbc3aa3b1b3c33f3fc281b8676689326eb260",
+      "instructions": 3027,
+      "neon_instructions": 654
     },
     "hullwhite_c": {
       "bytes": 34280,
-      "sha256": "31d76805aa553fc183ac3d6064c7a080c352f846e0e9710aa9d03efcc79e2359",
+      "sha256": "1e23fca3ac863192c20999856bd584bd84938f94be965a1a9e7681f87999249c",
       "flags": "-O3 -mcpu=native -fno-tree-vectorize -fno-slp-vectorize"
     },
     "hullwhite_c_simd": {
-      "bytes": 34288,
-      "sha256": "9e3c4ebac3ef2f15bf2b370739878c74a2d7fbc35d85df3c3965fd9e64ee55cd",
-      "flags": "-O3 -mcpu=native (<arm_neon.h>)"
+      "bytes": 67344,
+      "sha256": "2e13a7247279bdd7939bee2fbb55180f3678963e62a84ae7da9c3346e035ccb9",
+      "flags": "-O3 -mcpu=native (<arm_neon.h>, matched kernels)"
     }
   },
   "workloads": {
@@ -32,27 +32,27 @@
       "trials": 7,
       "timings": {
         "c_scalar": {
-          "median_ms": 7.5701,
-          "min_ms": 7.4741,
-          "iqr_ms": 0.2107,
-          "throughput_per_sec": 2377760.0
+          "median_ms": 10.7954,
+          "min_ms": 10.6932,
+          "iqr_ms": 0.0375,
+          "throughput_per_sec": 1667378.5
         },
         "c_simd": {
-          "median_ms": 8.0039,
-          "min_ms": 7.8936,
-          "iqr_ms": 0.1562,
-          "throughput_per_sec": 2248916.0
+          "median_ms": 8.0152,
+          "min_ms": 7.8184,
+          "iqr_ms": 0.0264,
+          "throughput_per_sec": 2245736.2
         },
         "arm64": {
-          "median_ms": 6.6926,
-          "min_ms": 6.609,
-          "iqr_ms": 0.0916,
-          "throughput_per_sec": 2689544.4
+          "median_ms": 8.4011,
+          "min_ms": 7.9673,
+          "iqr_ms": 0.2659,
+          "throughput_per_sec": 2142580.8
         }
       },
-      "speedup_vs_c_scalar": 1.131,
-      "speedup_vs_c_simd": 1.196,
-      "max_abs_diff_bps": 3.0127011996228248e-12
+      "speedup_vs_c_scalar": 1.285,
+      "speedup_vs_c_simd": 0.954,
+      "max_abs_diff_bps": 5.186961971048731e-12
     },
     "tree_bermudan_180": {
       "description": "Trinomial Tree 10NC1 Bermudan (180 trees x N=200 x 8 reps)",
@@ -60,27 +60,27 @@
       "trials": 7,
       "timings": {
         "c_scalar": {
-          "median_ms": 152.7791,
-          "min_ms": 152.4859,
-          "iqr_ms": 0.9725,
-          "throughput_per_sec": 9425.4
+          "median_ms": 159.7,
+          "min_ms": 157.8822,
+          "iqr_ms": 2.0417,
+          "throughput_per_sec": 9016.9
         },
         "c_simd": {
-          "median_ms": 116.759,
-          "min_ms": 116.6392,
-          "iqr_ms": 0.2733,
-          "throughput_per_sec": 12333.1
+          "median_ms": 22.696,
+          "min_ms": 22.3931,
+          "iqr_ms": 0.059,
+          "throughput_per_sec": 63447.4
         },
         "arm64": {
-          "median_ms": 26.9663,
-          "min_ms": 26.9192,
-          "iqr_ms": 0.0709,
-          "throughput_per_sec": 53400.1
+          "median_ms": 23.6068,
+          "min_ms": 22.8187,
+          "iqr_ms": 0.403,
+          "throughput_per_sec": 60999.4
         }
       },
-      "speedup_vs_c_scalar": 5.666,
-      "speedup_vs_c_simd": 4.33,
-      "max_abs_diff_bps": 2.0946799850207753e-11
+      "speedup_vs_c_scalar": 6.765,
+      "speedup_vs_c_simd": 0.961,
+      "max_abs_diff_bps": 1.7422507880837657e-11
     },
     "combined_1380": {
       "description": "Full Combined Grid (1,200 Analytic + 180 Bermudan Trees x 8 reps)",
@@ -88,27 +88,27 @@
       "trials": 7,
       "timings": {
         "c_scalar": {
-          "median_ms": 164.7597,
-          "min_ms": 160.4518,
-          "iqr_ms": 0.2664,
-          "throughput_per_sec": 67006.7
+          "median_ms": 166.5695,
+          "min_ms": 164.0213,
+          "iqr_ms": 4.2186,
+          "throughput_per_sec": 66278.6
         },
         "c_simd": {
-          "median_ms": 127.0528,
-          "min_ms": 126.6886,
-          "iqr_ms": 0.3618,
-          "throughput_per_sec": 86893.0
+          "median_ms": 27.1108,
+          "min_ms": 26.1388,
+          "iqr_ms": 1.0264,
+          "throughput_per_sec": 407217.5
         },
         "arm64": {
-          "median_ms": 30.6836,
-          "min_ms": 30.6115,
-          "iqr_ms": 0.1018,
-          "throughput_per_sec": 359801.0
+          "median_ms": 27.8401,
+          "min_ms": 27.4685,
+          "iqr_ms": 0.6713,
+          "throughput_per_sec": 396549.9
         }
       },
-      "speedup_vs_c_scalar": 5.37,
-      "speedup_vs_c_simd": 4.141,
-      "max_abs_diff_bps": 2.0946799850207753e-11
+      "speedup_vs_c_scalar": 5.983,
+      "speedup_vs_c_simd": 0.974,
+      "max_abs_diff_bps": 1.7422507880837657e-11
     }
   }
 }

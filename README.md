@@ -4,7 +4,7 @@
 
 **Hull-White (1990/1994) One-Factor Short-Rate Trinomial Tree, Exact Analytic Zero-Coupon Bond Options, Jamshidian (1989) European Swaptions, Caps/Floors, and Bermudan Callable Swaption Backward Induction — Raw Apple Silicon ARM64+NEON.**
 
-`hullwhite-silicon` emits a standalone, ad-hoc codesigned, zero-dependency **16,704-byte** Apple Silicon ARM64 Mach-O binary (`dist/hullwhite_arm64`, zero `libc`/`libm` imports, empty `nm -u`, empty `otool -L`) directly from Python (`scripts/build_arm64.py`), evaluated on primary **Federal Reserve Board Gürkaynak-Sack-Wright (GSW)** daily zero-coupon Treasury yield curves and **FRED H.15 / SOFR** rates across three distinct monetary regimes (`2020-08-04` ZLB Trough, `2023-10-19` Inverted Peak, and `2026-12-18` Current Curve).
+`hullwhite-silicon` emits a standalone, ad-hoc codesigned, zero-dependency **33,120-byte** (`32.3 KiB`) Apple Silicon ARM64 Mach-O binary (`dist/hullwhite_arm64`, zero `libc`/`libm` imports, empty `nm -u`, empty `otool -L`) directly from Python (`scripts/build_arm64.py`), evaluated on primary **Federal Reserve Board Gürkaynak-Sack-Wright (GSW)** daily zero-coupon Treasury yield curves and **FRED H.15 / SOFR** rates across three distinct monetary regimes (`2020-08-04` ZLB Trough, `2023-10-19` Inverted Peak, and `2026-12-18` Current Curve).
 
 ---
 
@@ -14,38 +14,38 @@ Under the risk-neutral measure $\mathbb{Q}$, the Hull-White (1990) one-factor sh
 
 $$dr_t = \bigl(\theta(t) - a\,r_t\bigr)\,dt + \sigma\,dW_t, \qquad a > 0,\ \sigma > 0$$
 
-where $\theta(t)$ fits the observed initial discount curve $P^M(0, t)$ identically.
+where $\theta(t)$ is calibrated to fit the observed initial discount curve $P^M(0, t)$ identically for fixed scenario parameters $(a, \sigma)$.
 
 ### 1. Exact Analytic Kernel (`mode = 1` / `3`)
-- **Affine Zero-Coupon Bond Formula:** $P(t, T; r_t) = A(t, T)\exp(-B(t, T)\,r_t)$ with $B(t, T) = \frac{1 - e^{-a(T-t)}}{a}$, matching the initial GSW discount curve $P^M(0, T)$ to machine precision (`< 1e-14`).
+- **Non-Circular Affine Bond Consistency Check:** Evaluates the forward-measure expectation $P_{\text{quad}}(0, T_{\text{last}}) = P^M(0, T_0)\,\mathbb{E}^{\mathbb{Q}^{T_0}}\!\bigl[\tilde{A}(T_0, T_{\text{last}})e^{-B(T_0, T_{\text{last}})x_{T_0}}\bigr]$ via 20-point Gauss-Hermite quadrature (5 NEON `.2d` pairs), matching $P^M(0, T_{\text{last}})$ to `< 1e-14` (`tests/test_hullwhite.py` also independently verifies $P(0, T) = \mathbb{E}^{\mathbb{Q}}[e^{-\int_0^T r_s ds}]$ using the actual initial short rate $r_0 = f^M(0, 0)$ and Svensson instantaneous forward curve across all three regimes).
 - **Zero-Coupon Bond Options (`ZBC`/`ZBP`):** Exact Black-Scholes-type $\Phi(h)$ pricing using branchless 2-wide NEON `_ln_2d`, `_exp_2d`, and `_phi_2d`.
-- **Jamshidian (1989) European Swaptions (`1Y×5Y`, `2Y×5Y`, `5Y×5Y`, `5Y×10Y`, `10Y×10Y`):** Solves $\sum_{k=1}^K c_k \tilde{A}(T_0, T_k) e^{-B(T_0, T_k) x^*} = 1$ via vectorized 2-leg NEON Newton-Raphson (`< 1e-14` step tolerance), decomposing payer/receiver swaptions into portfolios of exact ZBOs.
-- **Interest-Rate Caps & Floors:** Exact sum of ZBP/ZBC caplets/floorlets verifying put-call parity (`Cap - Floor == Payer Swap`) to `< 1e-11`.
+- **Jamshidian (1989) European Swaptions (`1Y×5Y`, `2Y×5Y`, `5Y×5Y`, `5Y×10Y`, `10Y×10Y`):** Solves $\sum_{k=1}^K c_k \tilde{A}(T_0, T_k) e^{-B(T_0, T_k) x^*} = 1$ via **safeguarded bracketed Newton-Bisection** (`max 64 iterations`, enforcing $|\sum_k c_k P(T_0, T_k; r^*) - 1| \le 10^{-11}$, exiting fail-closed with `rc = 15` if unconverged). Verified even on extreme stress cases (`2026-12` curve, annual `10Y×20Y`, $a=0.03$, $\sigma=500\text{ bps}$, $K=1\%$: residual `< 1e-15`, payer-receiver parity `< 1e-11 bp`).
+- **Interest-Rate Caps & Floors:** Exact sum of ZBP/ZBC caplets/floorlets rejecting invalid strikes with $1 + K\tau_k \le 0$ (`rc = 8`) across all three binaries and verified against both independent Python pricing and put-call parity (`Cap - Floor == Payer Swap`) to `< 1e-10 bp`.
 
 ### 2. Hull-White (1994) Trinomial Tree & Bermudan Backward Induction (`mode = 2` / `3`)
-- **Stage 1 (Exact OU Moments & Positive Probabilities):** Conditional variance $V = \frac{\sigma^2}{2a}(1 - e^{-2a\Delta t})$, $\Delta R = \sqrt{3V}$, drift $M = e^{-a\Delta t} - 1 \in (-1, 0)$, and branching cap $j_{\max} = \lceil 0.184 / (-M) \rceil$. Because $0 < -M < 1$, all normal, top (`j = +j_max`), and bottom (`j = -j_max`) probabilities are mathematically guaranteed strictly in $(0, 1)$ and runtime-verified (`rc = 9` fail-closed).
-- **Stage 2 (Arrow-Debreu Forward Calibration — Zero-Conflict NEON Gather):** Instead of a write-conflicting scatter loop, `hullwhite_arm64` flips Stage 2 into a padded **4-node `LDP` + `EXT.16B` sliding-window NEON gather** that fuses Arrow-Debreu state propagation, the ZCB fit check $\sum_j Q_{m+1, j} = P^M(0, t_{m+1})$, and the next step's discount-weighted sum $S_{m+1} = \sum_j Q_{m+1, j} e^{-j\Delta R \Delta t}$ into a **single memory pass**. Every calibrated tree reproduces the full market discount curve $P^M(0, t_m)$ to `<= 6.66e-16`.
-- **Stage 3 (Bermudan 10NC1 Backward Induction — 8-Node Unrolled Sliding Window):** Rolls continuation value $V(m, j)$ and exact tree-consistent remaining coupon bond $B_{\text{ex}}(m, j)$ backwards in lockstep using **4-way (8-node) unrolled `LDP` + `EXT.16B` `.2d` kernels** with pre-multiplied discounted probabilities $\tilde{p}_{u,m,d}(j) = p_{u,m,d}(j) e^{-j\Delta R \Delta t}$ (zero `exp()` calls inside the entire backward sweep), recording the exact Bermudan early-exercise boundary $r^*(t_e)$ at every exercise date.
+- **Stage 1 (Exact OU Moments & Positive Probabilities):** Conditional variance $V = \frac{\sigma^2}{2a}(1 - e^{-2a\Delta t})$, $\Delta R = \sqrt{3V}$, drift $M = e^{-a\Delta t} - 1 \in (-1, 0)$, and branching cap $j_{\max} = \lceil 0.184 / (-M) \rceil$. All normal, top (`j = +j_max`), and bottom (`j = -j_max`) probabilities are verified strictly in $[0, 1]$ (`rc = 9` fail-closed).
+- **Stage 2 (Arrow-Debreu Forward Calibration — Zero-Conflict NEON Gather):** Flips Stage 2 into a padded **4-node `LDP` + `EXT.16B` sliding-window NEON gather** with dual accumulators that fuses Arrow-Debreu state propagation, the ZCB fit check $\sum_j Q_{m+1, j} = P^M(0, t_{m+1})$, and the next step's discount-weighted sum $S_{m+1} = \sum_j Q_{m+1, j} e^{-j\Delta R \Delta t}$ into a **single memory pass**. Observed Stage-2 ZCB fit maxima are `3.33e-16` across the $N \le 350$ convergence table, `4.44e-16` across the 18-scenario $N=200$ Bermudan grid, and `5.55e-16` on the $N = 800$ fine-grid check.
+- **Stage 3 (Bermudan 10NC1 Backward Induction — 8-Node Unrolled Sliding Window):** Rolls continuation value $V(m, j)$ and exact tree-consistent remaining coupon bond $B_{\text{ex}}(m, j)$ backwards in lockstep using **4-way (8-node) unrolled `LDP` + `EXT.16B` `.2d` kernels** with pre-multiplied discounted probabilities $\tilde{p}_{u,m,d}(j) = p_{u,m,d}(j) e^{-j\Delta R \Delta t}$ (zero `exp()` calls inside the backward sweep). Validates exercise schedules fail-closed (`1 <= n_ex <= 16`, zero maturity-only masks, exact mask-count match, `rc = 9`) and records the **sub-grid linearly interpolated early-exercise boundary** $r^*(t_e)$ between the last exercising and first continuing lattice nodes (lattice spacing $\Delta R \approx 39\text{ bps}$ at $\sigma = 100\text{ bps}, \Delta t = 0.05$).
 
-### 3. Direct Math Probe ULP Audit (`mode = 99` vs 80-digit `mpmath`)
-All transcendentals are implemented in pure NEON `.2d` with zero `libm` calls and audited directly via binary opcode `mode = 99`:
+### 3. Dense Math Probe ULP Audit (`mode = 99` vs 80-digit `mpmath`)
+All transcendentals are implemented in pure NEON `.2d` with zero `libm` calls and audited directly via binary opcode `mode = 99` across **1,215–1,271 dense points per function** (including subnormals, region seams, `[-5.70, -5.60]` around `-4*sqrt(2)`, and mixed-region lane pairs):
 
-| Kernel | Method | Domain Audited | Max Error (ULP vs `mpmath`) | Worst Input |
-| :--- | :--- | :--- | ---: | ---: |
-| `_ln_2d` | Branchless `2^54` subnormal scaling + `[sqrt(0.5), sqrt(2)]` + Estrin odd Taylor | `[5e-324, 1e308]` | `1.1152 ULP` | `1.0000001` |
-| `_exp_2d` | Cody-Waite reduction + 4-level Estrin deg-13 + split-$k$ exponent scaling | `[-745.13, +709.7827]` | `1.1770 ULP` | `0.34657359` |
-| `_erfc_2d` | Cody (1969) 3-region piecewise rational (Estrin R2 + split-$y^2$ R3) | `[-10.0, +26.0]` (incl. mixed lanes) | `3.1035 ULP` | `6.0` |
-| `_phi_2d` | Exact `0.5 * erfc(-x / sqrt(2))` + deep-tail `-0.5 * x_hi^2` split | `[-35.0, +8.0]` | `4.7669 ULP` | `-3.0` |
+| Kernel | Method | Points Audited | Domain Audited | Max Error (ULP vs `mpmath`) | Worst Input |
+| :--- | :--- | ---: | :--- | ---: | ---: |
+| `_ln_2d` | Branchless `2^54` subnormal scaling + `[sqrt(0.5), sqrt(2)]` + Estrin odd Taylor + `x <= 0` guard (`-Inf`/`NaN`) | `1,257` | `[5e-324, 1e308]` | `1.5920 ULP` | `1.00064` |
+| `_exp_2d` | Cody-Waite reduction + 4-level Estrin deg-13 + split-$k$ exponent scaling | `1,215` | `[-745.13, +709.7827]` | `1.9053 ULP` | `465.3574` |
+| `_erfc_2d` | Cody (1969) 3-region piecewise rational (Estrin R2 + split-$y^2$ R2 & R3) | `1,221` | `[-10.0, +26.5]` (incl. mixed lanes) | `4.1151 ULP` | `4.089` |
+| `_phi_2d` | Exact `0.5 * erfc(-x / sqrt(2))` (`|x| < 1.5`) + seamless R2/R3 aligned at `4*sqrt(2)` with exact `-0.5 * x_hi^2` split | `1,271` | `[-36.0, +8.0]` (incl. 251 pts in `[-5.70, -5.60]`) | `4.1176 ULP` | `-1.284` |
 
 ---
 
 ## Primary Data & Empirical Results
 
-Pinned primary data (`data/manifest.json`, verified fail-closed by `scripts/fetch_data.py --verify`):
+Pinned primary data (`data/manifest.json`, verified fail-closed including upstream provenance, symlink rejection, and exact file set by `scripts/fetch_data.py --verify`):
 - **Federal Reserve Board GSW Daily Zero-Coupon Treasury Yield Curve (`feds200628.csv`)** — Svensson parameterization reproduces published `SVENY01..SVENY30` to `< 0.005 bps` on all three dates.
 - **FRED H.15 Constant Maturity Treasuries (`DGS1`..`DGS30`) & `SOFR`**.
 
-| Treasury Regime | Date | SOFR (%) | GSW 1Y (%) | GSW 5Y (%) | GSW 10Y (%) | GSW 30Y (%) | 10Y−2Y Slope (bps) |
+| Treasury Regime | Date | FRED SOFR (%) | GSW 1Y Zero (%) | GSW 5Y Zero (%) | GSW 10Y Zero (%) | GSW 30Y Zero (%) | H.15 Par 10Y−2Y Slope (bps) |
 | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **2020-08 ZLB Trough** | `2020-08-04` | `0.09` | `0.1335` | `0.2218` | `0.5202` | `1.3765` | `+41.0` |
 | **2023-10 Inverted Peak** | `2023-10-19` | `5.30` | `5.3374` | `4.8946` | `5.0584` | `5.0883` | `-16.0` |
@@ -53,21 +53,21 @@ Pinned primary data (`data/manifest.json`, verified fail-closed by `scripts/fetc
 
 ![Hull-White 1F empirical and benchmark results](assets/hullwhite_benchmark.png)
 
-### Tree-vs-Jamshidian (1989) Convergence (`2026-12-18`, `2Y×5Y` ATM Payer Swaption, $a = 0.05$, $\sigma = 100\text{ bps}$)
+### Tree-vs-Jamshidian (1989) Convergence (`2026-12-18`, `2Y×5Y` ATM Payer Swaption, assumed $a = 0.05$, $\sigma = 100\text{ bps}$)
 Exact Jamshidian analytic value: **`194.943205 bps`** (on 10,000 notional).
 
 | Steps $N$ | $\Delta t$ (yr) | $j_{\max}$ | Tree Price (bps) | Signed Error (bps) | `|Error|` (bps) | Stage-2 Max ZCB Error | $\min(p_u, p_m, p_d)$ |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `28` | `0.250` | `15` | `191.654392` | `-3.288813` | `3.288813` | `4.44e-16` | `0.004613` |
-| `56` | `0.125` | `30` | `193.822230` | `-1.120975` | `1.120975` | `3.33e-16` | `0.005560` |
-| `70` | `0.100` | `37` | `194.197498` | `-0.745707` | `0.745707` | `4.44e-16` | `0.001689` |
-| `140` | `0.050` | `74` | `194.839116` | `-0.104089` | `0.104089` | `4.44e-16` | `0.002065` |
-| `280` | `0.025` | `148` | `195.051700` | `+0.108495` | `0.108495` | `5.55e-16` | `0.002253` |
-| `350` | `0.020` | `185` | `195.074679` | `+0.131474` | `0.131474` | `6.66e-16` | `0.002291` |
+| `28` | `0.250` | `15` | `191.654392` | `-3.288813` | `3.288813` | `3.33e-16` | `0.004613` |
+| `56` | `0.125` | `30` | `193.822230` | `-1.120975` | `1.120975` | `2.22e-16` | `0.005560` |
+| `70` | `0.100` | `37` | `194.197498` | `-0.745707` | `0.745707` | `3.33e-16` | `0.001689` |
+| `140` | `0.050` | `74` | `194.839116` | `-0.104089` | `0.104089` | `3.33e-16` | `0.002065` |
+| `280` | `0.025` | `148` | `195.051700` | `+0.108495` | `0.108495` | `3.33e-16` | `0.002253` |
+| `350` | `0.020` | `185` | `195.074679` | `+0.131474` | `0.131474` | `3.33e-16` | `0.002291` |
 
-*(At $N \ge 140$, pricing error stays within `~0.10–0.13 bps` — displaying the standard Hull-White lattice odd/even strike-alignment oscillation around the critical rate $r^*$.)*
+*(At $N \ge 140$, pricing error stays within `~0.10–0.13 bps`, with signed error shifting from `-0.104` to `+0.108` and `+0.131 bp` as discrete lattice nodes shift non-monotonically relative to the exercise strike $r^*$.)*
 
-### Bermudan 10NC1 Callable Swaptions & Early-Exercise Premia ($a = 0.05$, $\sigma = 100\text{ bps}$, $N = 200$)
+### Bermudan 10NC1 Callable Swaptions & Early-Exercise Premia (assumed $a = 0.05$, $\sigma = 100\text{ bps}$, $N = 200$)
 All values in bps on 10,000 notional; Bermudan Premium = Bermudan minus maximum co-terminal European swaption (`1Y×9Y` .. `9Y×1Y`).
 
 | Regime | Side | Strike $K$ (%) | Bermudan (bps) | Max Co-Terminal EU (bps) | Best Co-Term | Early-Ex Premium (bps) | Premium (%) | DV01 (bp/bp) | Vega (bp/bp) |
@@ -83,36 +83,38 @@ All values in bps on 10,000 notional; Bermudan Premium = Bermudan minus maximum 
 
 ## Apple Silicon Hardware Benchmark (`CNTVCT_EL0 / CNTFRQ_EL0`)
 
-Measured on **Apple M5 Max** (`Darwin 27.3.0`, `arm64`, 7-trial median after warmup, matched page pre-touch, identical input/output binary protocol, zero handicapped baselines). Full receipts in [`results/benchmark_results.json`](results/benchmark_results.json).
+Measured on **Apple M4** (`Darwin 27.3.0`, `arm64`, 7-trial median after warmup, matched 4 KiB page-stride pre-touch, identical binary protocol, **100% algorithmically matched NEON-C baseline** with zero handicapped kernels). Full receipts in [`results/benchmark_results.json`](results/benchmark_results.json).
 
-- **`hullwhite_c`**: `clang -O3 -mcpu=native -fno-tree-vectorize -fno-slp-vectorize -lm` (`34,280 B`)
-- **`hullwhite_c_simd`**: `clang -O3 -mcpu=native -lm` with explicit `<arm_neon.h>` `float64x2_t` intrinsics (`34,288 B`)
-- **`hullwhite_arm64`**: Standalone raw ARM64+NEON Mach-O (`16,704 B`, `2,611` instructions, `527` NEON `.2d`/`.16b` instructions, zero `libc`/`libm`)
+- **`hullwhite_c`**: `clang -O3 -mcpu=native -fno-tree-vectorize -fno-slp-vectorize -lm` (`34,280 B`) — scalar reference using `libm` and standard scatter Stage 2
+- **`hullwhite_c_simd`**: `clang -O3 -mcpu=native -lm` (`67,344 B`) — **matched NEON-C** (`<arm_neon.h>`) implementing the exact same polynomial `_exp_2d`/`_ln_2d`/`_erfc_2d`/`_phi_2d` kernels, fused 4-node Stage-2 NEON gather with dual accumulators, and 8-node Stage-3 sliding window
+- **`hullwhite_arm64`**: Standalone raw ARM64+NEON Mach-O (`33,120 B`, `3,027` instructions, `654` NEON `.2d`/`.16b` instructions, zero `libc`/`libm`)
 
-| Workload | `hullwhite_c` (ms) | `hullwhite_c_simd` (ms) | `hullwhite_arm64` (ms) | Speedup vs C | Speedup vs NEON-C | Max `|Diff|` (bps) |
+| Workload | `hullwhite_c` (ms) | `hullwhite_c_simd` (ms) | `hullwhite_arm64` (ms) | vs Scalar C | vs Matched NEON-C | Max `|Diff|` (bps) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Analytic Swaption Grid** (`1,200 × 15 reps` = `18,000` swaptions) | `7.570` | `8.004` | **`6.693`** | **`1.13×`** | **`1.20×`** | `3.01e-12` |
-| **Trinomial Tree 10NC1 Bermudan** (`180 × N=200 × 8 reps` = `1,440` trees) | `152.779` | `116.759` | **`26.966`** | **`5.67×`** | **`4.33×`** | `2.09e-11` |
-| **Full Combined Grid** (`1,200` Analytic + `180` Trees × `8 reps`) | `164.760` | `127.053` | **`30.684`** | **`5.37×`** | **`4.14×`** | `2.09e-11` |
+| **Analytic Swaption Grid** (`1,200 × 15 reps` = `18,000` swaptions) | `10.795` | **`8.015`** | `8.401` | `1.29×` | `0.95×` | `5.19e-12` |
+| **Trinomial Tree 10NC1 Bermudan** (`180 × N=200 × 8 reps` = `1,440` trees) | `159.700` | **`22.696`** | `23.607` | **`6.76×`** | `0.96×` | `1.74e-11` |
+| **Full Combined Grid** (`1,200` Analytic + `180` Trees × `8 reps`) | `166.570` | **`27.111`** | `27.840` | **`5.98×`** | `0.97×` | `1.74e-11` |
+
+*Controlled takeaway:* The **`~6.8×`** trinomial-tree speedup over scalar C comes from the fused single-pass NEON gather and 8-node sliding-window architecture. When `hullwhite_c_simd` runs that exact same algorithm under `clang -O3 -mcpu=native`, our zero-dependency `33.1 KB` hand-assembled Mach-O tracks `clang`'s `67.3 KB` inlined NEON-C binary within **`4.0%`** on trees (`0.96×`), **`2.7%`** on combined (`0.97×`), and **`4.8%`** on analytic swaptions (`0.95×`), while maintaining 3-way numerical parity within `1.74e-11 bp`.
 
 ---
 
 ## Security & Hardening Guarantees
 
 All three binaries enforce identical fail-closed runtime contracts (verified by `tests/test_hullwhite.py`):
-1. **Private Input Copy:** Reads input via `SYS_READ` loop into a private `MAP_PRIVATE | MAP_ANON` buffer before inspecting headers or dimensions (eliminates TOCTOU mutations and concurrent-truncation `SIGBUS`).
-2. **TOCTOU-Free Aliasing Guard:** Opens output with `O_WRONLY | O_CREAT` (**no `O_TRUNC`**), runs `fstat64(out_fd)` fail-closed, compares `(st_dev, st_ino)` against `in_fd` (exiting `rc = 12` with input byte-for-byte intact on same-path or hardlink aliasing), and only then calls `ftruncate(out_fd, 0)` and checks `SYS_CLOSE` return status.
-3. **IEEE-754 `0x7FF` Input & Post-Compute Output Finiteness Guards:** Rejects any `NaN`/`Inf` in inputs (`rc = 10`) and scans every computed output scalar/array before opening the output file (`rc = 14`).
-4. **Clean ARM64 Disassembly:** Zero `x18`/`w18` platform-register touches, zero `SP`/`XZR` misuse, zero `udf` instructions.
+1. **Private Input Copy:** Reads input via `SYS_READ` loop into a private `MAP_PRIVATE | MAP_ANON` buffer before inspecting headers or dimensions (eliminates TOCTOU mutations and concurrent-truncation `SIGBUS`), checking both `out_fd` and `in_fd` `SYS_CLOSE` return status.
+2. **TOCTOU-Free Aliasing Guard:** Opens output with `O_WRONLY | O_CREAT` (**no `O_TRUNC`**), runs `fstat64(out_fd)` fail-closed, compares `(st_dev, st_ino)` against `in_fd` (exiting `rc = 12` with input byte-for-byte intact on same-path or hardlink aliasing), and only then calls `ftruncate(out_fd, 0)`.
+3. **IEEE-754 `0x7FF` Input, Domain & Output Guards:** Rejects any `NaN`/`+Inf`/`-Inf` in active input fields (`rc = 10`), enforces domain bounds (`a > 0`, `sigma > 0`, `0 < P <= 2`, `1 + K*tau > 0`, `1 <= n_ex <= 16`, non-maturity exercise masks, positive branching probabilities), enforces Jamshidian root convergence `|res| <= 1e-11` (`rc = 15`), and scans every computed output double before opening the output file (`rc = 14`, including `ln(0) -> -Inf` and `ln(-1) -> NaN`).
+4. **Operand-Aware ARM64 Disassembly Audit:** Verified zero `x18`/`w18` platform-register touches, zero `udf`/`<unknown>` opcodes, valid operand-aware `SP`/`XZR`/`WZR` usage, and verified `SYS_MMAP -> rc = 11` error branches.
 
 ---
 
 ## Reproducing Everything Locally
 
 ```bash
-# Full local verification pipeline ($0.00, zero GitHub Actions):
-# verifies data manifest, builds all 3 binaries, audits Mach-O/codesign/disassembly,
-# runs all 23 pytests, re-runs empirical + benchmark receipts, and regenerates visuals.
+# Full local verification pipeline ($0.00, zero GitHub Actions, third-party reproducible):
+# verifies data manifest & upstream provenance, builds all 3 binaries, audits Mach-O/codesign/disassembly,
+# runs all 30 pytests, re-runs empirical + benchmark receipts, and regenerates visuals.
 ./scripts/verify.sh
 ```
 
@@ -122,10 +124,10 @@ All three binaries enforce identical fail-closed runtime contracts (verified by 
 
 - **One-Factor Parallel Correlation:** Hull-White 1F drives the entire yield curve by a single Brownian motion $W_t$, implying instantaneously perfectly correlated forward rates across maturities. It captures parallel level moves and Bermudan early-exercise timing well, but underprices spread options, CMS steepeners, and multi-factor Bermudan swaptions sensitive to curve-twist decorrelation (which require 2F Hull-White / G2++ or LMM/SABR).
 - **Gaussian Short-Rate Distribution:** Hull-White 1F allows negative short rates with positive probability — useful in ZLB regimes (`2020-08`), but lacks an explicit shifted-lognormal volatility smile across strikes; quoting deep OTM swaption smiles requires time-varying/stochastic volatility (e.g., Cheyette or Hull-White + local vol).
-- **Where We Lose to C / Compiler Code:**
-  - On the **pure analytic Jamshidian grid (`1,200` contracts)**, our speedup is a modest **`1.13×` vs scalar C and `1.20×` vs NEON-C** (unlike the **`4.33×–5.67×`** win on the trinomial tree). Apple's `libm` (`libsystem_m.dylib`) has hand-tuned assembly `exp`/`log`/`erfc` with fast table lookups, and per-contract control flow (Newton convergence breaks + stack framing) limits pure SIMD gain unless contracts are transposed into wide Structure-of-Arrays (SoA) batches.
-  - **Single-threaded execution:** All timings are single-core. On a 16-core Apple Silicon chip, dispatching independent tree calibrations across `pthread` / GCD worker threads scales nearly linearly (~10–12× additional throughput) for large risk books.
-  - **Fixed Constant $(a, \sigma)$ Per Tree:** Each tree task uses constant mean reversion $a$ and volatility $\sigma$ calibrated to the full GSW term structure $\theta(t)$; piecewise-constant $\sigma(t)$ calibration to a full co-terminal diagonal swaption strip is outside this kernel's scope.
+- **Assumed Scenario Parameters $(a, \sigma)$:** Each empirical and benchmark task uses fixed assumed mean reversion $a$ and normal volatility $\sigma$ while calibrating only $\theta(t)$ to the GSW zero-coupon curve; calibrating piecewise-constant $\sigma(t)$ to a market swaption diagonal strip is outside this kernel's scope.
+- **Where We Lose to Matched NEON-C (`clang -O3 -mcpu=native`):**
+  - On the **controlled matched baseline**, `hullwhite_arm64` trails `hullwhite_c_simd` by **`~4.8%`** on `analytic_1200` (`8.401 ms` vs `8.015 ms`, `0.95×`) and **`~4.0%`** on `tree_bermudan_180` (`23.607 ms` vs `22.696 ms`, `0.96×`). `clang -O3` aggressively inlines `_exp_2d`/`_ln_2d`/`_phi_2d`, hoists polynomial constants across loops, and applies Apple M4 machine-level instruction scheduling (at the cost of a `67.3 KB` binary, ~2× the size of our `33.1 KB` zero-dependency raw Mach-O with out-of-line transcendental subroutines).
+  - **Single-threaded execution:** All timings are single-core; parallel multi-core dispatch across independent contracts or trees is left to the caller.
 
 ---
 

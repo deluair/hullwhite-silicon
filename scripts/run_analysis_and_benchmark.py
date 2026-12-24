@@ -17,7 +17,7 @@ import statistics
 import struct
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import mpmath as mp
@@ -57,60 +57,112 @@ def cpu_brand() -> str:
     return proc.stdout.strip() if proc.returncode == 0 else platform.processor()
 
 
+def _build_dense_probe_grids() -> list[tuple[str, int, list[float], object]]:
+    """Build dense 1,200+ point audit grids covering subnormals, seams, and mixed lanes."""
+    ln_xs = (
+        [
+            5e-324,
+            1e-320,
+            2.2250738585072014e-308,
+            1e-307,
+            1e-200,
+            1e-100,
+            1e-50,
+            0.5,
+            0.7071067811865475,
+            0.9999999,
+            1.0,
+            1.0000001,
+            math.sqrt(2.0),
+            math.e,
+            1e100,
+            1e308,
+        ]
+        + [math.ldexp(1.0 + (i % 64) / 64.0, -1074 + i * 2) for i in range(1040)]
+        + [0.999 + 0.002 * i / 200 for i in range(201)]
+    )
+    exp_xs = (
+        [
+            -745.13,
+            -744.0,
+            -709.0,
+            -708.396,
+            -100.0,
+            -1.0,
+            0.0,
+            0.34657359,
+            1.0,
+            10.0,
+            100.0,
+            709.0,
+            709.7827,
+        ]
+        + [-745.13 + (709.7827 + 745.13) * i / 1000 for i in range(1001)]
+        + [-745.13 + 37.0 * i / 200 for i in range(201)]
+    )
+    erfc_xs = (
+        [
+            -10.0,
+            -4.5,
+            -4.0,
+            -2.0,
+            -0.46875,
+            0.0,
+            0.46875,
+            1.0,
+            3.99,
+            4.0,
+            4.01,
+            10.0,
+            26.0,
+            # Mixed-region lane pairs
+            0.2,
+            1.5,
+            2.5,
+            6.0,
+            0.1,
+            8.0,
+        ]
+        + [-10.0 + 36.5 * i / 1000 for i in range(1001)]
+        + [3.95 + 0.10 * i / 200 for i in range(201)]
+    )
+    phi_xs = (
+        [
+            -35.0,
+            -20.0,
+            -8.0,
+            -5.656854249492381,
+            -5.656854249492380,
+            -5.651,
+            -3.0,
+            -1.5,
+            -1.0,
+            0.0,
+            1.0,
+            1.5,
+            3.0,
+            5.651,
+            8.0,
+            # Mixed-region lane pairs
+            -10.0,
+            0.25,
+            -0.5,
+            -6.0,
+        ]
+        + [-36.0 + 44.0 * i / 1000 for i in range(1001)]
+        + [-5.70 + 0.10 * i / 250 for i in range(251)]
+    )
+    return [
+        ("ln_2d", 0, ln_xs, mp.log),
+        ("exp_2d", 1, exp_xs, mp.exp),
+        ("erfc_2d", 2, erfc_xs, mp.erfc),
+        ("phi_2d", 3, phi_xs, lambda z: mp.mpf("0.5") * mp.erfc(-z / mp.sqrt(2))),
+    ]
+
+
 def run_math_probe_audit() -> dict[str, dict]:
     mp.mp.dps = 80
-    specs = [
-        (
-            "ln_2d",
-            0,
-            [
-                5e-324,
-                1e-320,
-                2.2250738585072014e-308,
-                1e-100,
-                0.5,
-                0.9999999,
-                1.0,
-                1.0000001,
-                math.e,
-                1e100,
-                1e308,
-            ],
-            mp.log,
-        ),
-        (
-            "exp_2d",
-            1,
-            [
-                -745.13,
-                -744.0,
-                -709.0,
-                -708.396,
-                -100.0,
-                -1.0,
-                0.0,
-                0.34657359,
-                1.0,
-                10.0,
-                100.0,
-                709.0,
-                709.7827,
-            ],
-            mp.exp,
-        ),
-        (
-            "erfc_2d",
-            2,
-            [-10.0, -4.5, -2.0, -0.46875, 0.0, 0.46875, 1.0, 3.99, 4.01, 10.0, 26.0, 0.2, 1.5, 2.5, 6.0],
-            mp.erfc,
-        ),
-        (
-            "phi_2d",
-            3,
-            [-35.0, -20.0, -8.0, -5.66, -3.0, -1.0, 0.0, 1.0, 3.0, 8.0],
-            lambda z: mp.mpf("0.5") * mp.erfc(-z / mp.sqrt(2)),
-        ),
-    ]
+    specs = _build_dense_probe_grids()
     summary = {}
     for name, flag, xs, ref_fn in specs:
         pay = struct.pack(f"<{len(xs)}d", *xs)
@@ -118,7 +170,7 @@ def run_math_probe_audit() -> dict[str, dict]:
         vals = run_binary(BIN_ARM64, raw_in)["values"]
         worst_ulp = 0.0
         worst_x = xs[0]
-        for x, y in zip(xs, vals, strict=True):
+        for x, y in zip(xs, vals):
             ex = ref_fn(mp.mpf(x))
             ef = float(ex)
             u = 0.0 if (ef == 0.0 and y == 0.0) else float(abs(mp.mpf(y) - ex) / mp.mpf(math.ulp(ef)))
@@ -273,10 +325,20 @@ def run_empirical_study() -> dict:
                     }
                 )
 
+    # Also record an N=800 fine-grid Stage-2 ZCB fit observation for transparent worst-case reporting
+    dt_800 = 7.0 / 800.0
+    ex_800 = round(2.0 / dt_800)
+    cpn_800 = {round(t / dt_800): k_2x5 * 0.5 for t in t_2x5}
+    t_task_800 = pack_tree_from_curve(cur, a_base, sig_base, dt_800, k_2x5, 10000.0, 800, 0, cpn_800, [ex_800], 800)
+    res_800 = run_binary(
+        BIN_ARM64, pack_header(HW_MODE_TREE, 0, 0, 1, 0, 800, 1, len(t_task_800)) + t_task_800
+    )["trees"][0]
+
     return {
         "schema": "hullwhite-silicon-empirical-v1",
-        "generated_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "math_probe_ulp": run_math_probe_audit(),
+        "tree_zcb_fit_n800_max_err": res_800["max_zcb_err"],
         "regimes": [
             {
                 "regime_id": rg.regime_id,
@@ -380,15 +442,17 @@ def run_hardware_benchmarks() -> dict:
                 "throughput_per_sec": round(total_evals / (med / 1000.0), 1),
             }
 
-        # Verify 3-way numerical parity on the exact benchmark workload
+        # Verify 3-way numerical parity on the exact benchmark workload (fail-closed!)
         max_diff = 0.0
         for cmp_name in ("c_scalar", "c_simd"):
             if "analytic" in outputs_ref["arm64"]:
-                for x, y in zip(outputs_ref["arm64"]["analytic"], outputs_ref[cmp_name]["analytic"], strict=True):
+                for x, y in zip(outputs_ref["arm64"]["analytic"], outputs_ref[cmp_name]["analytic"]):
                     max_diff = max(max_diff, abs(x["price"] - y["price"]))
             if "trees" in outputs_ref["arm64"]:
-                for x, y in zip(outputs_ref["arm64"]["trees"], outputs_ref[cmp_name]["trees"], strict=True):
+                for x, y in zip(outputs_ref["arm64"]["trees"], outputs_ref[cmp_name]["trees"]):
                     max_diff = max(max_diff, abs(x["price"] - y["price"]))
+        if max_diff >= 1e-9:
+            raise RuntimeError(f"Benchmark 3-way parity failed on {key}: max_diff={max_diff:.3e} >= 1e-9")
 
         med_arm = per_bin["arm64"]["median_ms"]
         bench_out[key] = {
@@ -403,7 +467,7 @@ def run_hardware_benchmarks() -> dict:
 
     return {
         "schema": "hullwhite-silicon-benchmark-v1",
-        "generated_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "hardware": {
             "cpu": cpu_brand(),
             "arch": platform.machine(),
@@ -425,7 +489,7 @@ def run_hardware_benchmarks() -> dict:
             "hullwhite_c_simd": {
                 "bytes": BIN_C_SIMD.stat().st_size,
                 "sha256": sha256_file(BIN_C_SIMD),
-                "flags": "-O3 -mcpu=native (<arm_neon.h>)",
+                "flags": "-O3 -mcpu=native (<arm_neon.h>, matched kernels)",
             },
         },
         "workloads": bench_out,
