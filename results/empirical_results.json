@@ -1,6 +1,6 @@
 {
   "schema": "hullwhite-silicon-empirical-v1",
-  "generated_utc": "2026-12-24T15:52:19Z",
+  "generated_utc": "2026-12-24T15:53:01Z",
   "math_probe_ulp": {
     "ln_2d": {
       "n_points": 11,

@@ -197,7 +197,7 @@ def download_and_pin() -> int:
     # Write combined verbatim FRED slice for the 3 regime months
     fred_out_path = DATA_DIR / "fred_h15_sofr_regimes.csv"
     with fred_out_path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.writer(f)
+        writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["Date"] + FRED_SERIES)
         for dt in sorted(fred_by_date.keys()):
             row_map = fred_by_date[dt]

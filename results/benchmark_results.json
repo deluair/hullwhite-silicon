@@ -1,6 +1,6 @@
 {
   "schema": "hullwhite-silicon-benchmark-v1",
-  "generated_utc": "2026-12-24T15:52:24Z",
+  "generated_utc": "2026-12-24T15:53:06Z",
   "hardware": {
     "cpu": "Apple M5 Max",
     "arch": "arm64",
@@ -32,26 +32,26 @@
       "trials": 7,
       "timings": {
         "c_scalar": {
-          "median_ms": 7.8436,
-          "min_ms": 7.815,
-          "iqr_ms": 0.0625,
-          "throughput_per_sec": 2294852.3
+          "median_ms": 7.5701,
+          "min_ms": 7.4741,
+          "iqr_ms": 0.2107,
+          "throughput_per_sec": 2377760.0
         },
         "c_simd": {
-          "median_ms": 8.0162,
-          "min_ms": 7.857,
-          "iqr_ms": 0.1113,
-          "throughput_per_sec": 2245451.3
+          "median_ms": 8.0039,
+          "min_ms": 7.8936,
+          "iqr_ms": 0.1562,
+          "throughput_per_sec": 2248916.0
         },
         "arm64": {
-          "median_ms": 6.6588,
-          "min_ms": 6.6156,
-          "iqr_ms": 0.0811,
-          "throughput_per_sec": 2703193.1
+          "median_ms": 6.6926,
+          "min_ms": 6.609,
+          "iqr_ms": 0.0916,
+          "throughput_per_sec": 2689544.4
         }
       },
-      "speedup_vs_c_scalar": 1.178,
-      "speedup_vs_c_simd": 1.204,
+      "speedup_vs_c_scalar": 1.131,
+      "speedup_vs_c_simd": 1.196,
       "max_abs_diff_bps": 3.0127011996228248e-12
     },
     "tree_bermudan_180": {
@@ -60,26 +60,26 @@
       "trials": 7,
       "timings": {
         "c_scalar": {
-          "median_ms": 152.4355,
-          "min_ms": 148.8323,
-          "iqr_ms": 3.4345,
-          "throughput_per_sec": 9446.6
+          "median_ms": 152.7791,
+          "min_ms": 152.4859,
+          "iqr_ms": 0.9725,
+          "throughput_per_sec": 9425.4
         },
         "c_simd": {
-          "median_ms": 116.4903,
-          "min_ms": 115.9575,
-          "iqr_ms": 0.1031,
-          "throughput_per_sec": 12361.5
+          "median_ms": 116.759,
+          "min_ms": 116.6392,
+          "iqr_ms": 0.2733,
+          "throughput_per_sec": 12333.1
         },
         "arm64": {
-          "median_ms": 26.3166,
-          "min_ms": 25.9653,
-          "iqr_ms": 0.4936,
-          "throughput_per_sec": 54718.3
+          "median_ms": 26.9663,
+          "min_ms": 26.9192,
+          "iqr_ms": 0.0709,
+          "throughput_per_sec": 53400.1
         }
       },
-      "speedup_vs_c_scalar": 5.792,
-      "speedup_vs_c_simd": 4.426,
+      "speedup_vs_c_scalar": 5.666,
+      "speedup_vs_c_simd": 4.33,
       "max_abs_diff_bps": 2.0946799850207753e-11
     },
     "combined_1380": {
@@ -88,26 +88,26 @@
       "trials": 7,
       "timings": {
         "c_scalar": {
-          "median_ms": 156.5041,
-          "min_ms": 152.5859,
-          "iqr_ms": 0.2372,
-          "throughput_per_sec": 70541.3
+          "median_ms": 164.7597,
+          "min_ms": 160.4518,
+          "iqr_ms": 0.2664,
+          "throughput_per_sec": 67006.7
         },
         "c_simd": {
-          "median_ms": 120.9686,
-          "min_ms": 117.7789,
-          "iqr_ms": 3.2521,
-          "throughput_per_sec": 91263.4
+          "median_ms": 127.0528,
+          "min_ms": 126.6886,
+          "iqr_ms": 0.3618,
+          "throughput_per_sec": 86893.0
         },
         "arm64": {
-          "median_ms": 29.5332,
-          "min_ms": 29.3511,
-          "iqr_ms": 0.2458,
-          "throughput_per_sec": 373816.0
+          "median_ms": 30.6836,
+          "min_ms": 30.6115,
+          "iqr_ms": 0.1018,
+          "throughput_per_sec": 359801.0
         }
       },
-      "speedup_vs_c_scalar": 5.299,
-      "speedup_vs_c_simd": 4.096,
+      "speedup_vs_c_scalar": 5.37,
+      "speedup_vs_c_simd": 4.141,
       "max_abs_diff_bps": 2.0946799850207753e-11
     }
   }

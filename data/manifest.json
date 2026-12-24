@@ -19,8 +19,8 @@
   },
   "files": {
     "fred_h15_sofr_regimes.csv": {
-      "sha256": "7179009e06b490736faa4d82c8136d7ea48303f6738cf3cb23384141667b59e5",
-      "bytes": 3406
+      "sha256": "008909bc290feef167073cb5a5b57763e014d06e956f10d93c4bc966b31ac6b6",
+      "bytes": 3345
     },
     "gsw_regimes_raw.csv": {
       "sha256": "9e097f1073f6936a40db71b0fc5fe302d3f32704e03a5f98696dfe9342a07a86",
