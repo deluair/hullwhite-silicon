@@ -1,8 +1,8 @@
 {
   "schema": "hullwhite-silicon-benchmark-v1",
-  "generated_utc": "2026-12-24T16:37:57Z",
+  "generated_utc": "2026-12-25T14:11:42Z",
   "hardware": {
-    "cpu": "Apple M4",
+    "cpu": "Apple M5 Max",
     "arch": "arm64",
     "os": "Darwin 27.3.0",
     "timer": "CNTVCT_EL0 / CNTFRQ_EL0"
@@ -10,18 +10,18 @@
   "binaries": {
     "hullwhite_arm64": {
       "bytes": 33120,
-      "sha256": "2ba464ec91a86ed5cc1ab6e999fdbc3aa3b1b3c33f3fc281b8676689326eb260",
-      "instructions": 3027,
-      "neon_instructions": 654
+      "sha256": "42ee3017bd7245b79a5c38fa6771902015665764781f75569ed57bc85f7d898e",
+      "instructions": 2967,
+      "neon_instructions": 684
     },
     "hullwhite_c": {
       "bytes": 34280,
-      "sha256": "1e23fca3ac863192c20999856bd584bd84938f94be965a1a9e7681f87999249c",
+      "sha256": "11860d5b4d777d139e9a223a883171bf24167cc39127395128c3236a59274ffa",
       "flags": "-O3 -mcpu=native -fno-tree-vectorize -fno-slp-vectorize"
     },
     "hullwhite_c_simd": {
       "bytes": 67344,
-      "sha256": "2e13a7247279bdd7939bee2fbb55180f3678963e62a84ae7da9c3346e035ccb9",
+      "sha256": "7ce68f3b0541ad779db9c784d8fa4b76a3a27f6f8ec15825f59d27c37a7c1204",
       "flags": "-O3 -mcpu=native (<arm_neon.h>, matched kernels)"
     }
   },
@@ -29,86 +29,86 @@
     "analytic_1200": {
       "description": "Analytic Swaption Grid (1,200 contracts x 15 reps)",
       "total_evaluations": 18000,
-      "trials": 7,
+      "trials": 9,
       "timings": {
         "c_scalar": {
-          "median_ms": 10.7954,
-          "min_ms": 10.6932,
-          "iqr_ms": 0.0375,
-          "throughput_per_sec": 1667378.5
+          "median_ms": 9.0704,
+          "min_ms": 9.0201,
+          "iqr_ms": 0.1865,
+          "throughput_per_sec": 1984479.8
         },
         "c_simd": {
-          "median_ms": 8.0152,
-          "min_ms": 7.8184,
-          "iqr_ms": 0.0264,
-          "throughput_per_sec": 2245736.2
+          "median_ms": 7.0204,
+          "min_ms": 6.9279,
+          "iqr_ms": 0.0554,
+          "throughput_per_sec": 2563949.9
         },
         "arm64": {
-          "median_ms": 8.4011,
-          "min_ms": 7.9673,
-          "iqr_ms": 0.2659,
-          "throughput_per_sec": 2142580.8
+          "median_ms": 7.2574,
+          "min_ms": 7.1523,
+          "iqr_ms": 0.091,
+          "throughput_per_sec": 2480235.6
         }
       },
-      "speedup_vs_c_scalar": 1.285,
-      "speedup_vs_c_simd": 0.954,
-      "max_abs_diff_bps": 5.186961971048731e-12
+      "speedup_vs_c_scalar": 1.25,
+      "speedup_vs_c_simd": 0.967,
+      "max_abs_diff_bps": 5.172751116333529e-12
     },
     "tree_bermudan_180": {
       "description": "Trinomial Tree 10NC1 Bermudan (180 trees x N=200 x 8 reps)",
       "total_evaluations": 1440,
-      "trials": 7,
+      "trials": 9,
       "timings": {
         "c_scalar": {
-          "median_ms": 159.7,
-          "min_ms": 157.8822,
-          "iqr_ms": 2.0417,
-          "throughput_per_sec": 9016.9
+          "median_ms": 155.7695,
+          "min_ms": 154.8412,
+          "iqr_ms": 1.7776,
+          "throughput_per_sec": 9244.4
         },
         "c_simd": {
-          "median_ms": 22.696,
-          "min_ms": 22.3931,
-          "iqr_ms": 0.059,
-          "throughput_per_sec": 63447.4
+          "median_ms": 20.3935,
+          "min_ms": 20.3296,
+          "iqr_ms": 0.0399,
+          "throughput_per_sec": 70610.9
         },
         "arm64": {
-          "median_ms": 23.6068,
-          "min_ms": 22.8187,
-          "iqr_ms": 0.403,
-          "throughput_per_sec": 60999.4
+          "median_ms": 20.2228,
+          "min_ms": 19.9015,
+          "iqr_ms": 0.1205,
+          "throughput_per_sec": 71206.6
         }
       },
-      "speedup_vs_c_scalar": 6.765,
-      "speedup_vs_c_simd": 0.961,
-      "max_abs_diff_bps": 1.7422507880837657e-11
+      "speedup_vs_c_scalar": 7.703,
+      "speedup_vs_c_simd": 1.008,
+      "max_abs_diff_bps": 1.759303813742008e-11
     },
     "combined_1380": {
       "description": "Full Combined Grid (1,200 Analytic + 180 Bermudan Trees x 8 reps)",
       "total_evaluations": 11040,
-      "trials": 7,
+      "trials": 9,
       "timings": {
         "c_scalar": {
-          "median_ms": 166.5695,
-          "min_ms": 164.0213,
-          "iqr_ms": 4.2186,
-          "throughput_per_sec": 66278.6
+          "median_ms": 161.5298,
+          "min_ms": 160.337,
+          "iqr_ms": 1.2139,
+          "throughput_per_sec": 68346.5
         },
         "c_simd": {
-          "median_ms": 27.1108,
-          "min_ms": 26.1388,
-          "iqr_ms": 1.0264,
-          "throughput_per_sec": 407217.5
+          "median_ms": 24.1304,
+          "min_ms": 23.6993,
+          "iqr_ms": 0.4568,
+          "throughput_per_sec": 457513.3
         },
         "arm64": {
-          "median_ms": 27.8401,
-          "min_ms": 27.4685,
-          "iqr_ms": 0.6713,
-          "throughput_per_sec": 396549.9
+          "median_ms": 24.1984,
+          "min_ms": 23.8535,
+          "iqr_ms": 0.0964,
+          "throughput_per_sec": 456228.2
         }
       },
-      "speedup_vs_c_scalar": 5.983,
-      "speedup_vs_c_simd": 0.974,
-      "max_abs_diff_bps": 1.7422507880837657e-11
+      "speedup_vs_c_scalar": 6.675,
+      "speedup_vs_c_simd": 0.997,
+      "max_abs_diff_bps": 1.759303813742008e-11
     }
   }
 }

@@ -1,6 +1,6 @@
 {
   "schema": "hullwhite-silicon-empirical-v1",
-  "generated_utc": "2026-12-24T16:37:52Z",
+  "generated_utc": "2026-12-25T14:11:37Z",
   "math_probe_ulp": {
     "ln_2d": {
       "n_points": 1257,
@@ -165,14 +165,14 @@
           "atm_swap_pct": 0.4335,
           "payer_bps": 234.873,
           "receiver_bps": 234.873,
-          "parity_err": 1.337788847243033e-12,
+          "parity_err": 1.4090920230892554e-12,
           "r_star_shift_pct": -0.04
         },
         "5Yx5Y": {
           "atm_swap_pct": 0.8182,
           "payer_bps": 340.1091,
           "receiver_bps": 340.1091,
-          "parity_err": 2.5822818086936315e-12,
+          "parity_err": 2.6391252275544395e-12,
           "r_star_shift_pct": -0.0864
         },
         "5Yx10Y": {
@@ -209,28 +209,28 @@
           "atm_swap_pct": 4.9079,
           "payer_bps": 193.7186,
           "receiver_bps": 193.7186,
-          "parity_err": 1.1823266851179894e-12,
+          "parity_err": 1.1539049756875854e-12,
           "r_star_shift_pct": -0.0385
         },
         "5Yx5Y": {
           "atm_swap_pct": 5.2764,
           "payer_bps": 245.6195,
           "receiver_bps": 245.6195,
-          "parity_err": 1.773067396215876e-13,
+          "parity_err": 6.361990189997157e-14,
           "r_star_shift_pct": -0.0833
         },
         "5Yx10Y": {
           "atm_swap_pct": 5.4498,
           "payer_bps": 389.7443,
           "receiver_bps": 389.7443,
-          "parity_err": 1.725900938318174e-13,
+          "parity_err": 2.294335126926254e-13,
           "r_star_shift_pct": -0.1412
         },
         "10Yx10Y": {
           "atm_swap_pct": 5.6137,
           "payer_bps": 378.6022,
           "receiver_bps": 378.6022,
-          "parity_err": 3.337170254034537e-13,
+          "parity_err": 7.637281844367255e-13,
           "r_star_shift_pct": -0.2264
         },
         "5Y_Cap_ATM_bps": 220.2551,
@@ -246,7 +246,7 @@
           "atm_swap_pct": 4.9058,
           "payer_bps": 148.337,
           "receiver_bps": 148.337,
-          "parity_err": 2.55889601499867e-12,
+          "parity_err": 2.530474305568266e-12,
           "r_star_shift_pct": -0.0202
         },
         "2Yx5Y": {
@@ -260,21 +260,21 @@
           "atm_swap_pct": 5.303,
           "payer_bps": 246.7769,
           "receiver_bps": 246.7769,
-          "parity_err": 1.4475362818688202e-13,
+          "parity_err": 1.2124090682202863e-13,
           "r_star_shift_pct": -0.0833
         },
         "5Yx10Y": {
           "atm_swap_pct": 5.5184,
           "payer_bps": 390.6545,
           "receiver_bps": 390.6545,
-          "parity_err": 1.2022080785614129e-12,
+          "parity_err": 4.232512177631766e-13,
           "r_star_shift_pct": -0.141
         },
         "10Yx10Y": {
           "atm_swap_pct": 5.9114,
           "payer_bps": 375.3569,
           "receiver_bps": 375.3569,
-          "parity_err": 4.739164556523184e-13,
+          "parity_err": 1.2960649565315398e-12,
           "r_star_shift_pct": -0.225
         },
         "5Y_Cap_ATM_bps": 220.0068,
@@ -419,7 +419,7 @@
       "dv01_bps_per_bp": 3.3328,
       "gamma_bps_per_bp2": -0.00473,
       "vega_bps_per_bp": 5.3354,
-      "max_zcb_err": 3.3306690738754696e-16,
+      "max_zcb_err": 4.440892098500626e-16,
       "min_prob": 0.002065,
       "exercise_boundary_pct": [
         2.0168,
@@ -449,7 +449,7 @@
       "dv01_bps_per_bp": -4.6361,
       "gamma_bps_per_bp2": 0.06551,
       "vega_bps_per_bp": 4.9134,
-      "max_zcb_err": 3.3306690738754696e-16,
+      "max_zcb_err": 4.440892098500626e-16,
       "min_prob": 0.002065,
       "exercise_boundary_pct": [
         -1.52,

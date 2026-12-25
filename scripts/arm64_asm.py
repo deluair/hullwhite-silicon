@@ -90,6 +90,21 @@ class Asm:
         raw = struct.pack("<QQ", a & 0xFFFFFFFFFFFFFFFF, b & 0xFFFFFFFFFFFFFFFF)
         return self._add_const16(raw)
 
+    def const_f64x2_pair(self, a: float, b: float) -> int:
+        """Emit two contiguous 16-byte duplicated f64x2 constants for ldp_q."""
+        raw = struct.pack("<dddd", a, a, b, b)
+        off = len(self.consts)
+        self.consts.extend(raw)
+        return off
+
+    def const_u64x2_pair(self, a: int, b: int) -> int:
+        """Emit two contiguous 16-byte duplicated u64x2 constants for ldp_q."""
+        m = 0xFFFFFFFFFFFFFFFF
+        raw = struct.pack("<QQQQ", a & m, a & m, b & m, b & m)
+        off = len(self.consts)
+        self.consts.extend(raw)
+        return off
+
     def _add_const16(self, raw: bytes) -> int:
         assert len(raw) == 16
         if raw in self.const_map:
@@ -644,6 +659,10 @@ class Asm:
         vn = _chk_vec(vn)
         # orr vd.16b, vn.16b, vn.16b
         self.emit(0x4EA01C00 | (vn << 16) | (vn << 5) | vd)
+
+    def movi_2d_zero(self, vd: int) -> None:
+        # movi.2d vd, #0 (zero-latency register-rename clear on Apple Silicon)
+        self.emit(0x6F00E400 | _chk_vec(vd))
 
     def dup_2d_lane(self, vd: int, vn: int, lane: int = 0) -> None:
         assert lane in (0, 1)

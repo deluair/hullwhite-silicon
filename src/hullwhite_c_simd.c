@@ -376,7 +376,12 @@ static int validate_tree_tasks(const uint8_t *base, uint32_t n_tasks, uint32_t m
  * 3. Matched 2-Wide NEON Analytic Kernel (ZBO, Jamshidian, Cap/Floor)
  * --------------------------------------------------------------------------- */
 
-static int solve_analytic_batch(const uint8_t *base, uint32_t n_tasks, uint32_t k_max, HWAnalyticOut *out) {
+static int solve_analytic_batch(
+    const uint8_t *restrict base,
+    uint32_t n_tasks,
+    uint32_t k_max,
+    HWAnalyticOut *restrict out
+) {
     size_t stride = hw_analytic_task_stride(k_max);
     double B[HW_MAX_COUPONS];
     double Atil[HW_MAX_COUPONS];
@@ -639,19 +644,19 @@ typedef struct {
 } HWTreeWork;
 
 static void solve_tree_batch(
-    const uint8_t *base,
+    const uint8_t *restrict base,
     uint32_t n_tasks,
     uint32_t max_steps,
-    HWTreeWork *wk,
-    HWTreeOut *out
+    HWTreeWork *restrict wk,
+    HWTreeOut *restrict out
 ) {
     size_t stride = hw_tree_task_stride(max_steps);
     size_t d_stride = hw_tree_dbl_stride(max_steps);
 
-    double *dpu = wk->dpu_raw + WK_PAD;
-    double *dpm = wk->dpm_raw + WK_PAD;
-    double *dpd = wk->dpd_raw + WK_PAD;
-    double *df_j = wk->df_j_raw + WK_PAD;
+    double *restrict dpu = wk->dpu_raw + WK_PAD;
+    double *restrict dpm = wk->dpm_raw + WK_PAD;
+    double *restrict dpd = wk->dpd_raw + WK_PAD;
+    double *restrict df_j = wk->df_j_raw + WK_PAD;
 
     for (uint32_t t = 0; t < n_tasks; t++) {
         const uint8_t *p = base + (size_t)t * stride;
@@ -768,7 +773,6 @@ static void solve_tree_batch(
             if (hit_bound) {
                 q_bot_saved = Qcur[0];
                 q_top_saved = Qcur[W - 1];
-                Qcur[0] = 0.0;
                 Qcur[W - 1] = 0.0;
             }
 
@@ -776,7 +780,7 @@ static void solve_tree_batch(
             float64x2_t vsm_next0 = vdupq_n_f64(0.0);
             float64x2_t vsm_next1 = vdupq_n_f64(0.0);
             int idx = lo_n;
-            float64x2_t q_prev = vld1q_f64(Qcur + idx - 1);
+            float64x2_t q_prev = hit_bound ? vzero : vld1q_f64(Qcur + idx - 1);
             for (; idx + 3 <= hi_n; idx += 4) {
                 float64x2_t q_mid1 = vld1q_f64(Qcur + idx + 1);
                 float64x2_t q_hi   = vld1q_f64(Qcur + idx + 3);
@@ -800,9 +804,21 @@ static void solve_tree_batch(
                 vsm_next1 = vfmaq_f64(vsm_next1, n1, vld1q_f64(df_j + idx + 2));
                 q_prev = q_hi;
             }
+            if (idx + 1 <= hi_n) {
+                float64x2_t q_mid1 = vld1q_f64(Qcur + idx + 1);
+                float64x2_t q_c0   = vextq_f64(q_prev, q_mid1, 1);
+                float64x2_t n0 = vmulq_f64(q_prev, vld1q_f64(dpu + idx - 1));
+                n0 = vfmaq_f64(n0, q_c0, vld1q_f64(dpm + idx));
+                n0 = vfmaq_f64(n0, q_mid1, vld1q_f64(dpd + idx + 1));
+                n0 = vmulq_f64(n0, vdfa);
+                vst1q_f64(Qnext + idx, n0);
+                vzsum = vaddq_f64(vzsum, n0);
+                vsm_next0 = vfmaq_f64(vsm_next0, n0, vld1q_f64(df_j + idx));
+                idx += 2;
+            }
             double zsum = vaddvq_f64(vzsum);
             double sm_next = vaddvq_f64(vaddq_f64(vsm_next0, vsm_next1));
-            for (; idx <= hi_n; idx++) {
+            if (idx <= hi_n) {
                 double qv = dfa * (Qcur[idx - 1] * dpu[idx - 1] + Qcur[idx] * dpm[idx] + Qcur[idx + 1] * dpd[idx + 1]);
                 Qnext[idx] = qv;
                 zsum += qv;

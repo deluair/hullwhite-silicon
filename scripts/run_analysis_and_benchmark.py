@@ -418,23 +418,30 @@ def run_hardware_benchmarks() -> dict:
     neon_count = sum(1 for ln in dis_lines if (".2d" in ln or ".16b" in ln))
     insn_count = sum(1 for ln in dis_lines if re.match(r"^[0-9a-f]+:\s+[0-9a-f]{8}\s+", ln))
 
-    trials = 7
+    trials = 9
     bench_out = {}
+    bins_order = [("c_scalar", BIN_C), ("c_simd", BIN_C_SIMD), ("arm64", BIN_ARM64)]
     for key, desc, raw_in, total_evals in workloads:
-        per_bin = {}
-        outputs_ref = {}
-        for bname, bpath in (("c_scalar", BIN_C), ("c_simd", BIN_C_SIMD), ("arm64", BIN_ARM64)):
-            # 1 warmup run
+        # 1 warmup run per binary before interleaved measurement
+        for _, bpath in bins_order:
             run_binary(bpath, raw_in)
-            ms_runs = []
-            last_res = None
-            for _ in range(trials):
-                last_res = run_binary(bpath, raw_in)
-                ms_runs.append(last_res["elapsed_ms"])
-            outputs_ref[bname] = last_res
+
+        ms_by_bin: dict[str, list[float]] = {bname: [] for bname, _ in bins_order}
+        outputs_ref: dict[str, dict] = {}
+        for tr in range(trials):
+            order = bins_order if (tr % 2 == 0) else list(reversed(bins_order))
+            for bname, bpath in order:
+                res = run_binary(bpath, raw_in)
+                ms_by_bin[bname].append(res["elapsed_ms"])
+                outputs_ref[bname] = res
+
+        per_bin = {}
+        for bname, _ in bins_order:
+            ms_runs = ms_by_bin[bname]
             med = statistics.median(ms_runs)
-            q1 = sorted(ms_runs)[trials // 4]
-            q3 = sorted(ms_runs)[(3 * trials) // 4]
+            s_runs = sorted(ms_runs)
+            q1 = s_runs[trials // 4]
+            q3 = s_runs[(3 * trials) // 4]
             per_bin[bname] = {
                 "median_ms": round(med, 4),
                 "min_ms": round(min(ms_runs), 4),

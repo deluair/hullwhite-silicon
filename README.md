@@ -83,19 +83,31 @@ All values in bps on 10,000 notional; Bermudan Premium = Bermudan minus maximum 
 
 ## Apple Silicon Hardware Benchmark (`CNTVCT_EL0 / CNTFRQ_EL0`)
 
-Measured on **Apple M4** (`Darwin 27.3.0`, `arm64`, 7-trial median after warmup, matched 4 KiB page-stride pre-touch, identical binary protocol, **100% algorithmically matched NEON-C baseline** with zero handicapped kernels). Full receipts in [`results/benchmark_results.json`](results/benchmark_results.json).
+Measured on **Apple M5 Max** (`Darwin 27.3.0`, `arm64`, 9-trial interleaved median with alternating order after warmup, matched 4 KiB page-stride pre-touch, identical binary protocol, **100% algorithmically matched strict-IEEE-754 NEON-C baseline** with zero `-ffast-math` and zero handicapped kernels). Full receipts in [`results/benchmark_results.json`](results/benchmark_results.json).
 
 - **`hullwhite_c`**: `clang -O3 -mcpu=native -fno-tree-vectorize -fno-slp-vectorize -lm` (`34,280 B`) — scalar reference using `libm` and standard scatter Stage 2
-- **`hullwhite_c_simd`**: `clang -O3 -mcpu=native -lm` (`67,344 B`) — **matched NEON-C** (`<arm_neon.h>`) implementing the exact same polynomial `_exp_2d`/`_ln_2d`/`_erfc_2d`/`_phi_2d` kernels, fused 4-node Stage-2 NEON gather with dual accumulators, and 8-node Stage-3 sliding window
-- **`hullwhite_arm64`**: Standalone raw ARM64+NEON Mach-O (`33,120 B`, `3,027` instructions, `654` NEON `.2d`/`.16b` instructions, zero `libc`/`libm`)
+- **`hullwhite_c_simd`**: `clang -O3 -mcpu=native -lm` (`67,344 B`, strict IEEE-754, zero `-ffast-math`, `restrict` pointers) — **matched NEON-C** (`<arm_neon.h>`) implementing the exact same polynomial `_exp_2d`/`_ln_2d`/`_erfc_2d`/`_phi_2d` kernels, fused 4-node Stage-2 NEON gather with 2-node tail & dual accumulators, and 8-node Stage-3 sliding window
+- **`hullwhite_arm64`**: Standalone raw ARM64+NEON Mach-O (`33,120 B`, `2,967` instructions, `684` NEON `.2d`/`.16b` instructions, `25` `movi.2d #0`, `0` `eor.16b`, zero `libc`/`libm`)
 
 | Workload | `hullwhite_c` (ms) | `hullwhite_c_simd` (ms) | `hullwhite_arm64` (ms) | vs Scalar C | vs Matched NEON-C | Max `|Diff|` (bps) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Analytic Swaption Grid** (`1,200 × 15 reps` = `18,000` swaptions) | `10.795` | **`8.015`** | `8.401` | `1.29×` | `0.95×` | `5.19e-12` |
-| **Trinomial Tree 10NC1 Bermudan** (`180 × N=200 × 8 reps` = `1,440` trees) | `159.700` | **`22.696`** | `23.607` | **`6.76×`** | `0.96×` | `1.74e-11` |
-| **Full Combined Grid** (`1,200` Analytic + `180` Trees × `8 reps`) | `166.570` | **`27.111`** | `27.840` | **`5.98×`** | `0.97×` | `1.74e-11` |
+| **Analytic Swaption Grid** (`1,200 × 15 reps` = `18,000` swaptions) | `9.070` | **`7.020`** | `7.257` | `1.25×` | `0.97×` | `5.17e-12` |
+| **Trinomial Tree 10NC1 Bermudan** (`180 × N=200 × 8 reps` = `1,440` trees) | `155.770` | `20.394` | **`20.223`** | **`7.70×`** | **`1.01×`** | `1.76e-11` |
+| **Full Combined Grid** (`1,200` Analytic + `180` Trees × `8 reps`) | `161.530` | **`24.130`** | `24.198` | **`6.68×`** | **`1.00×`** | `1.76e-11` |
 
-*Controlled takeaway:* The **`~6.8×`** trinomial-tree speedup over scalar C comes from the fused single-pass NEON gather and 8-node sliding-window architecture. When `hullwhite_c_simd` runs that exact same algorithm under `clang -O3 -mcpu=native`, our zero-dependency `33.1 KB` hand-assembled Mach-O tracks `clang`'s `67.3 KB` inlined NEON-C binary within **`4.0%`** on trees (`0.96×`), **`2.7%`** on combined (`0.97×`), and **`4.8%`** on analytic swaptions (`0.95×`), while maintaining 3-way numerical parity within `1.74e-11 bp`.
+*Controlled takeaway:* The **`7.70×`** trinomial-tree speedup over scalar C comes from the fused single-pass NEON gather and 8-node sliding-window architecture. When `hullwhite_c_simd` runs that exact same algorithm under strict-IEEE-754 `clang -O3 -mcpu=native`, our zero-dependency `33.1 KB` hand-assembled Mach-O edges `clang`'s `67.3 KB` inlined NEON-C binary on trees (`1.008×`) and ties it within `0.3%` on full combined (`0.997×`), while trailing by **`3.3%`** on analytic swaptions (`0.967×`) due to `clang`'s out-of-line-free inlining of `_exp_2d`/`_ln_2d`, maintaining 3-way FP64 parity within `1.76e-11 bp`.
+
+### Complete 66/66 Apple M5 Max Census Receipt (Dec 25, 2026)
+
+| Census Field | Verified Value (Apple M5 Max, `CNTVCT_EL0`, 9 Interleaved Trials) |
+| :--- | :--- |
+| **`arm64_ms`** | `24.1984 ms` (primary `combined_1380`; `tree_bermudan_180 = 20.2228 ms`, `analytic_1200 = 7.2574 ms`) |
+| **`fair_c_ms`** | `24.1304 ms` (matched NEON-C `combined_1380`; `tree_bermudan_180 = 20.3935 ms`, `analytic_1200 = 7.0204 ms`) |
+| **`live_ratio`** | **`0.997×`** (`fair_c_ms / arm64_ms = 24.1304 / 24.1984`; `tree = 1.008×`, `analytic = 0.967×`, `vs_scalar_c = 6.675×`) |
+| **`prior_ratio`** | `0.974×` (prior Apple M4 receipt: `27.1108 / 27.8401 ms`; `tree = 0.961×`, `analytic = 0.954×`) |
+| **`handicap_fixed`** | Symmetric: ARM64 2-branch loops → 1-branch loops, `movi.2d #0` zeroing (`0` `eor.16b`), `ldp_q` const pairs + early `fdiv` in `_ln_2d`, Stage-2 `Qcur[0]`/`Qnext[1..2]` store-forwarding & 6-FMA boundary critical-path fix; C-SIMD `restrict` pointers + matched Stage-2 `Qcur[0]` zero-copy & 2-node NEON tail; interleaved benchmark harness |
+| **`c_ffast_math_check`** | **PASS** — zero `-ffast-math` / `-Ofast`; strict IEEE-754 `clang -O3 -mcpu=native` (`3-way max |diff| = 1.76e-11 bps`) |
+| **`verdict`** | **Statistical tie (`0.997×`) vs. matched NEON-C / LLVM (`6.68×` vs. scalar C) — Rust/C + explicit NEON is the pragmatic production choice; raw ARM64+NEON edges LLVM on trees (`1.008×`) with a `33.1 KB` zero-libc footprint.** |
 
 ---
 
@@ -126,7 +138,7 @@ All three binaries enforce identical fail-closed runtime contracts (verified by 
 - **Gaussian Short-Rate Distribution:** Hull-White 1F allows negative short rates with positive probability — useful in ZLB regimes (`2020-08`), but lacks an explicit shifted-lognormal volatility smile across strikes; quoting deep OTM swaption smiles requires time-varying/stochastic volatility (e.g., Cheyette or Hull-White + local vol).
 - **Assumed Scenario Parameters $(a, \sigma)$:** Each empirical and benchmark task uses fixed assumed mean reversion $a$ and normal volatility $\sigma$ while calibrating only $\theta(t)$ to the GSW zero-coupon curve; calibrating piecewise-constant $\sigma(t)$ to a market swaption diagonal strip is outside this kernel's scope.
 - **Where We Lose to Matched NEON-C (`clang -O3 -mcpu=native`):**
-  - On the **controlled matched baseline**, `hullwhite_arm64` trails `hullwhite_c_simd` by **`~4.8%`** on `analytic_1200` (`8.401 ms` vs `8.015 ms`, `0.95×`) and **`~4.0%`** on `tree_bermudan_180` (`23.607 ms` vs `22.696 ms`, `0.96×`). `clang -O3` aggressively inlines `_exp_2d`/`_ln_2d`/`_phi_2d`, hoists polynomial constants across loops, and applies Apple M4 machine-level instruction scheduling (at the cost of a `67.3 KB` binary, ~2× the size of our `33.1 KB` zero-dependency raw Mach-O with out-of-line transcendental subroutines).
+  - On the **controlled matched baseline** on Apple M5 Max, `hullwhite_arm64` edges `hullwhite_c_simd` on `tree_bermudan_180` (`20.223 ms` vs `20.394 ms`, `1.008×`) and ties it on `combined_1380` (`24.198 ms` vs `24.130 ms`, `0.997×`), but trails by **`~3.3%`** on `analytic_1200` (`7.257 ms` vs `7.020 ms`, `0.967×`). `clang -O3` aggressively inlines `_exp_2d`/`_ln_2d`, hoists polynomial constants across loops, and applies Apple M5 instruction scheduling (at the cost of a `67.3 KB` binary, ~2× the size of our `33.1 KB` zero-dependency raw Mach-O with out-of-line transcendental subroutines).
   - **Single-threaded execution:** All timings are single-core; parallel multi-core dispatch across independent contracts or trees is left to the caller.
 
 ---
@@ -140,12 +152,12 @@ All three binaries enforce identical fail-closed runtime contracts (verified by 
 
 ## Pure ARM64+NEON vs. Rust / C (LLVM): Does It Make Sense Here?
 
-> **Empirical Verdict (hullwhite-silicon):** **No for general production (`0.97×`, statistical tie vs matched NEON-C / LLVM) — Rust / C with explicit NEON intrinsics is the pragmatic choice.** Matched NEON-C edges raw ASM by 3% (27.11 vs 27.84 ms) once the 8-node sliding window & polynomial NEON math are ported; Rust/C + NEON gives 6× over scalar C with zero assembly risk. Virtually all of the speedup over scalar C (`5.98×`) and high-level runtimes comes from algorithmic design and 128-bit NEON vectorization — both equally achievable in Rust (`std::arch::aarch64`) or C (`<arm_neon.h>`) with cross-platform portability and compile-time safety. Raw ARM64+NEON's distinct value here is the `33,120 B` zero-libc Mach-O footprint and direct instruction-level auditability.
+> **Empirical Verdict (hullwhite-silicon):** **No for general production (`0.997×`, statistical tie vs matched NEON-C / LLVM on Apple M5 Max) — Rust / C with explicit NEON intrinsics is the pragmatic choice.** Raw ASM ties matched strict-IEEE-754 NEON-C within `0.3%` (`24.198` vs `24.130 ms`, edging LLVM `1.008×` on trinomial trees) once the 8-node sliding window, single-pass Stage-2 gather, and polynomial NEON math are ported; Rust/C + NEON gives `6.7×` over scalar C (`7.7×` on trees) with zero assembly risk. Virtually all of the speedup over scalar C (`6.68×`) and high-level runtimes comes from algorithmic design and 128-bit NEON vectorization — both equally achievable in Rust (`std::arch::aarch64`) or C (`<arm_neon.h>`) with cross-platform portability and compile-time safety. Raw ARM64+NEON's distinct value here is the `33,120 B` zero-libc Mach-O footprint and direct instruction-level auditability.
 
 | Comparison Dimension | Raw ARM64+NEON (this binary) | Matched NEON-C / LLVM (`-O3 -mcpu=native`) | Scalar-C (`-O3` no-vec) | High-Level Baseline |
 | :--- | :--- | :--- | :--- | :--- |
-| **Primary Workload** (`1,200 Analytic Swaptions + 180 Bermudan Trees (N=200)`) | **`27.840 ms`** (`1.00×`) | `27.111 ms` (**`0.97×`**) | `166.570 ms` (`5.98×`) | — (Scalar-C 5.98× (6.76× tree)) |
-| **Binary Footprint & Imports** | **`33,120 B`**, `654` NEON `.2d`/`.16b` (`1,049` incl. `Q` ld/st), **`0` libc/libm imports** | `67,344 B` (`clang`/LLVM; same backend as `rustc`) | `34,280 B` (`libm`) | Runtime + packages (`100+ MiB`) |
+| **Primary Workload** (`1,200 Analytic Swaptions + 180 Bermudan Trees (N=200)`) | **`24.198 ms`** (`1.00×`) | `24.130 ms` (**`0.997×`**) | `161.530 ms` (`6.68×`) | — (Scalar-C 6.68× (7.70× tree)) |
+| **Binary Footprint & Imports** | **`33,120 B`**, `684` NEON `.2d`/`.16b` (`1,019` incl. `Q` ld/st), **`0` libc/libm imports** | `67,344 B` (`clang`/LLVM; same backend as `rustc`) | `34,280 B` (`libm`) | Runtime + packages (`100+ MiB`) |
 | **Portability, Safety & Multi-Core** | macOS Apple Silicon only; manual ABI/register/bounds audit; single-core | Cross-platform (`arm64`/`x86_64`), memory-safe in Rust, trivial `rayon`/`pthread` | Cross-platform; compiler-checked | Cross-platform; rapid prototyping |
 
 *Cross-suite context (66 dual-audited Apple Silicon repos, `n = 62` algorithm-matched NEON-C baselines):* median raw ARM64+NEON vs. matched LLVM NEON-C is **`1.005×`** (IQR `[0.925×, 1.113×]`, geomean `1.025×`; `9` clear wins `>= 1.20×`, `10` modest wins `1.10×–1.19×`, `23` ties `0.95×–1.09×`, `20` LLVM wins `< 0.95×`). Across the program, **85%–95% of the speedup over Python/Stata/SciPy comes from leaving interpreted runtimes, redesigning algorithms, and writing explicit 128-bit NEON vectorization** — all of which Rust or C captures with full portability; pure raw ARM64 machine code pays off selectively in tight register-pressure, bitmask, or branchless sequential microkernels.
